@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"Knit/internal/auth"
+	"Knit/internal/bridge"
 	"Knit/internal/session"
 	"Knit/internal/storage"
 )
@@ -35,6 +36,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
+	case "web":
+		if err := runWeb(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -51,6 +57,7 @@ func printUsage() {
 	fmt.Println("  knit host [--bind 0.0.0.0] [--port 9443] [--host <ip>] [--ttl 10m] [--name <name>]")
 	fmt.Println("  knit join <code> [--name <name>]")
 	fmt.Println("  knit join --addr <ip:port> --token <token> --fp <fp> [--name <name>]")
+	fmt.Println("  knit web [--listen 127.0.0.1:8787]")
 	if dir, err := storage.DefaultDestDir(); err == nil {
 		fmt.Printf("\nDownloads are always saved to: %s\n", dir)
 	}
@@ -175,6 +182,38 @@ func runJoin(args []string) error {
 	}, stop)
 
 	return nil
+}
+
+func runWeb(args []string) error {
+	fs := flag.NewFlagSet("web", flag.ContinueOnError)
+	listen := fs.String("listen", bridge.DefaultListenAddr, "loopback HTTP address for local web UI bridge")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	srv, err := bridge.NewServer(bridge.Config{})
+	if err != nil {
+		return err
+	}
+	dest, _ := storage.DefaultDestDir()
+	fmt.Printf("Knit local web bridge listening on http://%s\n", *listen)
+	fmt.Printf("Downloads are always saved to: %s\n", dest)
+	fmt.Println("Start the Next.js UI with: cd web && bun run dev")
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ListenAndServe(*listen)
+	}()
+
+	select {
+	case <-ctx.Done():
+		return srv.Close()
+	case err := <-errCh:
+		return err
+	}
 }
 
 func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), stop func()) {

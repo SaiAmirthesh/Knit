@@ -91,8 +91,8 @@
 ## Phase 5 — Web UI (`web/`) & Desktop Experience (v0.3)
 **Objective:** Friendly local browser interface sitting on top of `core/`.
 
-- [ ] Add lightweight local HTTP/WebSocket bridge in `core/` bound strictly to `127.0.0.1`.
-- [ ] Build simple `web/` UI with drag-and-drop file sending, live chunk progress, inline image preview, text chat box, and role-swap button.
+- [x] Add lightweight local HTTP/SSE bridge in `core/` (`core/internal/bridge`, `knit web`) bound strictly to `127.0.0.1` (zero external Go deps).
+- [x] Build Next.js + Bun `web/` UI with drag-and-drop file sending, live chunk progress, pause/rollback, resume badge, inline image preview, text chat box, and role-swap controls.
 - [ ] Add folder transfer (stream zip/tar on the fly through the same chunk pipeline).
 
 ---
