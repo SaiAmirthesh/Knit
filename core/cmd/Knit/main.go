@@ -15,6 +15,7 @@ import (
 
 	"Knit/internal/auth"
 	"Knit/internal/session"
+	"Knit/internal/storage"
 )
 
 func main() {
@@ -44,12 +45,15 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println("Knit - 1-to-1 encrypted peer-to-peer sharing (MVP Phase 1)")
+	fmt.Println("Knit - 1-to-1 encrypted peer-to-peer sharing (MVP v0.1)")
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Println("  knit host [--bind 0.0.0.0] [--port 9443] [--host <ip>] [--ttl 10m] [--name <name>]")
 	fmt.Println("  knit join <code> [--name <name>]")
 	fmt.Println("  knit join --addr <ip:port> --token <token> --fp <fp> [--name <name>]")
+	if dir, err := storage.DefaultDestDir(); err == nil {
+		fmt.Printf("\nDownloads are always saved to: %s\n", dir)
+	}
 }
 
 func defaultPeerName(fallback string) string {
@@ -202,6 +206,11 @@ func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), s
 			case line == "/help":
 				fmt.Println("Commands:")
 				fmt.Println("  /text <message>         Send a UTF-8 text message (SENDER only)")
+				fmt.Println("  /send <path>            Send a file or image (SENDER only)")
+				fmt.Println("  /accept                 Accept a pending incoming transfer (RECEIVER only)")
+				fmt.Println("  /reject [reason]        Reject a pending incoming transfer (RECEIVER only)")
+				fmt.Println("  /pause                  Pause active transfer (keeps partial data for resume)")
+				fmt.Println("  /abort                  Abort & roll back active transfer (deletes partial data)")
 				fmt.Println("  /handoff                Hand off SENDER role to peer (SENDER only)")
 				fmt.Println("  /request-send [reason]  Request SENDER role from peer (RECEIVER only)")
 				fmt.Println("  /accept-role            Accept a pending role request (SENDER only)")
@@ -283,6 +292,61 @@ func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), s
 					fmt.Printf("Sent text (id=%s)\n", id[:8])
 				}
 
+			case strings.HasPrefix(line, "/send "):
+				filePath := strings.TrimSpace(strings.TrimPrefix(line, "/send "))
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				id, err := p.SendFile(filePath)
+				if err != nil {
+					fmt.Printf("Send file failed: %v\n", err)
+				} else {
+					fmt.Printf("Offered file %q (transfer=%s)\n", filePath, id[:8])
+				}
+
+			case line == "/accept":
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				if err := p.AcceptTransfer(); err != nil {
+					fmt.Printf("Accept transfer failed: %v\n", err)
+				}
+
+			case line == "/reject" || strings.HasPrefix(line, "/reject "):
+				reason := strings.TrimSpace(strings.TrimPrefix(line, "/reject"))
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				if err := p.RejectTransfer(reason); err != nil {
+					fmt.Printf("Reject transfer failed: %v\n", err)
+				}
+
+			case line == "/pause":
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				if err := p.PauseTransfer(); err != nil {
+					fmt.Printf("Pause failed: %v\n", err)
+				}
+
+			case line == "/abort":
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				if err := p.AbortTransfer(); err != nil {
+					fmt.Printf("Abort failed: %v\n", err)
+				}
+
 			default:
 				fmt.Println("Unknown command. Type /help for available commands.")
 			}
@@ -322,6 +386,38 @@ func printEvent(ev session.Event) {
 		} else {
 			fmt.Printf("[role-denied] %q kept SENDER role\n", ev.PeerName)
 		}
+	case session.EventTransferOffer:
+		if ev.Resume {
+			fmt.Printf("[transfer-offer] %q wants to RESUME %s %q (%s, %d/%d chunks already saved). Run /accept or /reject\n",
+				ev.PeerName, ev.Kind, ev.FileName, formatBytes(ev.TotalSize), ev.ChunksDone, ev.TotalChunks)
+		} else {
+			fmt.Printf("[transfer-offer] %q wants to send %s %q (%s, %d chunks). Run /accept or /reject\n",
+				ev.PeerName, ev.Kind, ev.FileName, formatBytes(ev.TotalSize), ev.TotalChunks)
+		}
+	case session.EventTransferOffered:
+		fmt.Printf("[transfer-offered] waiting for %q to accept %q (%s, %d chunks)\n",
+			ev.PeerName, ev.FileName, formatBytes(ev.TotalSize), ev.TotalChunks)
+	case session.EventTransferRejected:
+		fmt.Printf("[transfer-rejected] %q declined %q (%s)\n", ev.PeerName, ev.FileName, ev.Reason)
+	case session.EventTransferProgress:
+		pct := 100.0
+		if ev.TotalChunks > 0 {
+			pct = float64(ev.ChunksDone) * 100.0 / float64(ev.TotalChunks)
+		}
+		fmt.Printf("[transfer] %s: %d/%d chunks (%.1f%%) @ %.2f MB/s\n",
+			ev.FileName, ev.ChunksDone, ev.TotalChunks, pct, ev.BytesPerSec/(1024*1024))
+	case session.EventTransferDone:
+		if ev.FinalPath != "" {
+			fmt.Printf("[transfer-done] %q saved to %s (%s)\n", ev.FileName, ev.FinalPath, formatBytes(ev.TotalSize))
+		} else {
+			fmt.Printf("[transfer-done] %q completed (%s)\n", ev.FileName, formatBytes(ev.TotalSize))
+		}
+	case session.EventTransferAborted:
+		action := "paused"
+		if ev.Rollback {
+			action = "rolled back"
+		}
+		fmt.Printf("[transfer-%s] id=%s (%s)\n", action, shortID(ev.TransferID), ev.Reason)
 	case session.EventRejected:
 		fmt.Printf("[rejected] %s\n", ev.Reason)
 	case session.EventLocked:
@@ -334,5 +430,30 @@ func printEvent(ev session.Event) {
 		} else if ev.Err != nil {
 			fmt.Printf("[error] %v\n", ev.Err)
 		}
+	}
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func formatBytes(n uint64) string {
+	const (
+		KB = 1024
+		MB = 1024 * KB
+		GB = 1024 * MB
+	)
+	switch {
+	case n >= GB:
+		return fmt.Sprintf("%.2f GiB", float64(n)/GB)
+	case n >= MB:
+		return fmt.Sprintf("%.2f MiB", float64(n)/MB)
+	case n >= KB:
+		return fmt.Sprintf("%.1f KiB", float64(n)/KB)
+	default:
+		return fmt.Sprintf("%d B", n)
 	}
 }

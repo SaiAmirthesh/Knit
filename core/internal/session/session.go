@@ -12,6 +12,8 @@ import (
 	"Knit/internal/auth"
 	"Knit/internal/protocol"
 	"Knit/internal/role"
+	"Knit/internal/storage"
+	"Knit/internal/transfer"
 	"Knit/internal/transport"
 )
 
@@ -31,44 +33,64 @@ var (
 	ErrPeerBusy      = errors.New("session: host already has 2 connected devices")
 	ErrPairingLocked = errors.New("session: host pairing is locked")
 	ErrTransferBusy  = errors.New("session: cannot swap roles while a transfer is active")
+	ErrNoTransfer    = errors.New("session: no active or pending transfer")
 )
 
 // EventType identifies lifecycle and messaging events emitted by Session / Host.
 type EventType string
 
 const (
-	EventListening     EventType = "listening"
-	EventConnected     EventType = "connected"
-	EventDisconnected  EventType = "disconnected"
-	EventTextReceived  EventType = "text_received"
-	EventTextAck       EventType = "text_ack"
-	EventRoleChanged   EventType = "role_changed"
-	EventRoleRequested EventType = "role_requested"
-	EventRoleDenied    EventType = "role_denied"
-	EventRejected      EventType = "peer_rejected"
-	EventLocked        EventType = "pairing_locked"
-	EventTTLExpired    EventType = "ttl_expired"
-	EventError         EventType = "error"
+	EventListening        EventType = "listening"
+	EventConnected        EventType = "connected"
+	EventDisconnected     EventType = "disconnected"
+	EventTextReceived     EventType = "text_received"
+	EventTextAck          EventType = "text_ack"
+	EventRoleChanged      EventType = "role_changed"
+	EventRoleRequested    EventType = "role_requested"
+	EventRoleDenied       EventType = "role_denied"
+	EventTransferOffer    EventType = "transfer_offer"
+	EventTransferOffered  EventType = "transfer_offered"
+	EventTransferRejected EventType = "transfer_rejected"
+	EventTransferProgress EventType = "transfer_progress"
+	EventTransferDone     EventType = "transfer_done"
+	EventTransferAborted  EventType = "transfer_aborted"
+	EventRejected         EventType = "peer_rejected"
+	EventLocked           EventType = "pairing_locked"
+	EventTTLExpired       EventType = "ttl_expired"
+	EventError            EventType = "error"
 )
 
 // Event delivers asynchronous session updates to CLI / future Web / Mobile UIs.
 type Event struct {
-	Type     EventType
-	PeerName string
-	Role     role.Role
-	MsgID    string
-	Body     string
-	Reason   string
-	Err      error
+	Type        EventType
+	PeerName    string
+	Role        role.Role
+	MsgID       string
+	Body        string
+	Reason      string
+	Err         error
+	TransferID  string
+	FileName    string
+	Kind        string
+	TotalSize   uint64
+	TotalChunks uint64
+	ChunksDone  uint64
+	BytesPerSec float64
+	Resume      bool
+	Rollback    bool
+	FinalPath   string
 }
 
-// Config configures keepalive and pairing timers. Zero values use defaults.
+// Config configures keepalive, pairing, and transfer options. Zero values use defaults.
 type Config struct {
 	PeerName     string
 	PingInterval time.Duration
 	PingTimeout  time.Duration
 	PairingTTL   time.Duration
 	MaxAuthFails int
+	DestDir      string // Internal override (tests). Empty always resolves to <Home>/Downloads/Knit.
+	ChunkSize    uint32
+	AutoAccept   bool
 }
 
 func (c Config) withDefaults() Config {
@@ -86,6 +108,14 @@ func (c Config) withDefaults() Config {
 	}
 	if c.PeerName == "" {
 		c.PeerName = "peer"
+	}
+	if c.ChunkSize == 0 {
+		c.ChunkSize = transfer.DefaultChunkSize
+	}
+	if c.DestDir == "" {
+		if dir, err := storage.DefaultDestDir(); err == nil {
+			c.DestDir = dir
+		}
 	}
 	return c
 }
@@ -105,7 +135,13 @@ type PeerSession struct {
 
 	lastSeen       atomic.Int64
 	transferActive atomic.Bool
-	done           chan struct{}
+
+	xferMu       sync.Mutex
+	outXfer      *outgoingTransfer
+	inXfer       *incomingTransfer
+	pendingOffer *protocol.TransferInitPayload
+
+	done      chan struct{}
 	closeOnce sync.Once
 	wg       sync.WaitGroup
 	onClose  func()
@@ -248,6 +284,7 @@ func (s *PeerSession) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
 		close(s.done)
+		s.cleanupTransfersOnClose()
 		err = s.conn.Close()
 		if s.onClose != nil {
 			s.onClose()
@@ -510,8 +547,26 @@ func (s *PeerSession) handleFrame(f protocol.Frame) {
 			})
 		}
 
+	case protocol.MsgTransferInit:
+		s.handleTransferInit(f)
+	case protocol.MsgTransferAccept:
+		s.handleTransferAccept(f)
+	case protocol.MsgTransferReject:
+		s.handleTransferReject(f)
+	case protocol.MsgChunkData:
+		s.handleChunkData(f)
+	case protocol.MsgChunkAck:
+		s.handleChunkAck(f)
+	case protocol.MsgTransferCommit:
+		s.handleTransferCommit(f)
+	case protocol.MsgTransferDone:
+		s.handleTransferDone(f)
+	case protocol.MsgTransferAbort:
+		s.handleTransferAbort(f)
+	case protocol.MsgTransferAborted:
+		s.handleTransferAborted(f)
+
 	default:
-		// Phase 3 handlers (TRANSFER_*) plug in here.
 		s.sendError(protocol.ErrCodeBadFrame, fmt.Sprintf("unsupported message type 0x%02x in current phase", f.Type))
 	}
 }
@@ -697,6 +752,51 @@ func (h *Host) DenyRole(reason string) error {
 		return ErrSessionClosed
 	}
 	return peer.DenyRole(reason)
+}
+
+// SendFile initiates a chunked file or image transfer via the active peer session.
+func (h *Host) SendFile(path string) (string, error) {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return "", ErrSessionClosed
+	}
+	return peer.SendFile(path)
+}
+
+// AcceptTransfer accepts a pending incoming transfer into Downloads/Knit.
+func (h *Host) AcceptTransfer() error {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return ErrSessionClosed
+	}
+	return peer.AcceptTransfer()
+}
+
+// RejectTransfer rejects a pending incoming transfer.
+func (h *Host) RejectTransfer(reason string) error {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return ErrSessionClosed
+	}
+	return peer.RejectTransfer(reason)
+}
+
+// PauseTransfer pauses the active transfer while preserving staging files for resume.
+func (h *Host) PauseTransfer() error {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return ErrSessionClosed
+	}
+	return peer.PauseTransfer()
+}
+
+// AbortTransfer aborts and rolls back the active transfer, deleting staging files.
+func (h *Host) AbortTransfer() error {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return ErrSessionClosed
+	}
+	return peer.AbortTransfer()
 }
 
 // Close shuts down the listener and any active peer session.

@@ -1,5 +1,11 @@
 package protocol
 
+import (
+	"encoding/hex"
+	"fmt"
+	"strings"
+)
+
 // HelloPayload is sent by Client in HELLO.
 type HelloPayload struct {
 	ProtoVersion uint8  `json:"proto_version"`
@@ -65,4 +71,81 @@ type RoleDecisionPayload struct {
 type ErrorPayload struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// TransferInitPayload announces upfront metadata and total chunk count before streaming bytes.
+type TransferInitPayload struct {
+	TransferID  string `json:"transfer_id"`
+	Kind        string `json:"kind"` // "file" or "image"
+	FileName    string `json:"file_name"`
+	MimeType    string `json:"mime_type"`
+	TotalSize   uint64 `json:"total_size"`
+	ChunkSize   uint32 `json:"chunk_size"`
+	TotalChunks uint64 `json:"total_chunks"`
+	FileSHA256  string `json:"file_sha256"`
+}
+
+// TransferAcceptPayload accepts a transfer and advertises any already-verified chunks for resume.
+type TransferAcceptPayload struct {
+	TransferID        string `json:"transfer_id"`
+	Resume            bool   `json:"resume"`
+	ReceivedBitmapB64 string `json:"received_bitmap_b64,omitempty"`
+}
+
+// TransferRejectPayload rejects a transfer offer.
+type TransferRejectPayload struct {
+	TransferID string `json:"transfer_id"`
+	Reason     string `json:"reason"`
+}
+
+// ChunkAckPayload confirms receipt and durability of a verified chunk.
+type ChunkAckPayload struct {
+	TransferID string `json:"transfer_id"`
+	ChunkIndex uint64 `json:"chunk_index"`
+	Contiguous uint64 `json:"contiguous"`
+}
+
+// TransferCommitPayload triggers full-file SHA-256 verification and atomic commit.
+type TransferCommitPayload struct {
+	TransferID string `json:"transfer_id"`
+}
+
+// TransferDonePayload confirms successful verification and atomic rename into Downloads/Knit.
+type TransferDonePayload struct {
+	TransferID string `json:"transfer_id"`
+	FinalPath  string `json:"final_path"`
+	FileSHA256 string `json:"file_sha256"`
+}
+
+// TransferAbortPayload pauses (rollback=false) or cancels and deletes staging files (rollback=true).
+type TransferAbortPayload struct {
+	TransferID string `json:"transfer_id"`
+	Rollback   bool   `json:"rollback"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// TransferAbortedPayload acknowledges completion of a pause or rollback.
+type TransferAbortedPayload struct {
+	TransferID string `json:"transfer_id"`
+	Rollback   bool   `json:"rollback"`
+}
+
+// ParseUUID16 converts a canonical UUID string (with or without dashes) into 16 bytes.
+func ParseUUID16(id string) ([16]byte, error) {
+	var out [16]byte
+	clean := strings.ReplaceAll(strings.TrimSpace(id), "-", "")
+	if len(clean) != 32 {
+		return out, fmt.Errorf("protocol: invalid UUID length %d", len(clean))
+	}
+	b, err := hex.DecodeString(clean)
+	if err != nil {
+		return out, fmt.Errorf("protocol: invalid UUID hex: %w", err)
+	}
+	copy(out[:], b)
+	return out, nil
+}
+
+// FormatUUID16 formats 16 bytes as a canonical lowercase hyphenated UUID string.
+func FormatUUID16(b [16]byte) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
