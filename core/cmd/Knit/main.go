@@ -74,7 +74,7 @@ func defaultPeerName(fallback string) string {
 func runHost(args []string) error {
 	fs := flag.NewFlagSet("host", flag.ContinueOnError)
 	bind := fs.String("bind", "0.0.0.0", "interface to bind")
-	port := fs.Int("port", 9443, "TCP port to listen on (0 for ephemeral)")
+	port := fs.Int("port", 9443, "UDP port to listen on for QUIC (0 for ephemeral)")
 	advHost := fs.String("host", "", "advertised IP/hostname for the invite code (auto-detected if empty)")
 	ttl := fs.Duration("ttl", session.DefaultPairingTTL, "unpaired invite code TTL")
 	name := fs.String("name", defaultPeerName("host"), "display name shown to peer")
@@ -155,7 +155,7 @@ func runJoin(args []string) error {
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	fmt.Printf("Connecting to %s (pinned TLS 1.3)...\n", inv.Addr())
+	fmt.Printf("Connecting to %s (pinned QUIC / TLS 1.3)...\n", inv.Addr())
 	ps, err := session.Join(dialCtx, inv, session.Config{PeerName: *name})
 	if err != nil {
 		return err

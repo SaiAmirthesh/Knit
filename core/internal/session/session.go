@@ -614,7 +614,7 @@ func (s *PeerSession) keepaliveLoop() {
 // Host owns the TLS 1.3 listener, enforces 1-to-1 max peers, rate-limits failed auth,
 // and exposes an event stream for the UI/CLI.
 type Host struct {
-	listener  *transport.HostListener
+	listener  *transport.QUICHostListener
 	invite    auth.Invite
 	inviteStr string
 	cfg       Config
@@ -645,13 +645,18 @@ func StartHost(bindAddr, advertiseHost string, cfg Config) (*Host, error) {
 		return nil, err
 	}
 
-	ln, err := transport.ListenTLS(bindAddr, cert)
+	ln, err := transport.ListenQUIC(bindAddr, cert)
 	if err != nil {
 		return nil, err
 	}
 
-	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
-	if !ok {
+	var port int
+	switch a := ln.Addr().(type) {
+	case *net.UDPAddr:
+		port = a.Port
+	case *net.TCPAddr:
+		port = a.Port
+	default:
 		_ = ln.Close()
 		return nil, fmt.Errorf("session: unexpected listener addr type %T", ln.Addr())
 	}
@@ -662,7 +667,7 @@ func StartHost(bindAddr, advertiseHost string, cfg Config) (*Host, error) {
 
 	inv := auth.Invite{
 		Host:        advertiseHost,
-		Port:        tcpAddr.Port,
+		Port:        port,
 		Token:       token,
 		Fingerprint: cert.Fingerprint,
 	}
@@ -971,7 +976,11 @@ func (h *Host) handleInbound(conn transport.Conn) {
 		emit(h.events, Event{Type: EventRejected, Reason: msg})
 		if justLocked {
 			emit(h.events, Event{Type: EventLocked, Reason: msg})
-			go func() { _ = h.Close() }()
+			// Wait briefly so QUIC can flush AUTH_ERR(LOCKED) on the shared UDP socket before closing.
+			go func() {
+				time.Sleep(200 * time.Millisecond)
+				_ = h.Close()
+			}()
 		}
 		return
 	}
@@ -1043,7 +1052,7 @@ func (h *Host) handleInbound(conn transport.Conn) {
 func Join(ctx context.Context, inv auth.Invite, cfg Config) (*PeerSession, error) {
 	cfg = cfg.withDefaults()
 
-	conn, err := transport.DialTLSPinned(ctx, inv.Addr(), inv.Fingerprint)
+	conn, err := transport.DialQUICPinned(ctx, inv.Addr(), inv.Fingerprint)
 	if err != nil {
 		return nil, err
 	}
