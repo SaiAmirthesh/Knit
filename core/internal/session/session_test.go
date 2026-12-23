@@ -167,3 +167,141 @@ func TestFiveFailedAuthAttemptsLockOutHost(t *testing.T) {
 		t.Fatal("expected locked host to refuse subsequent valid join")
 	}
 }
+
+func TestRoleSwapHandoffRequestDenyAndAccept(t *testing.T) {
+	host := startLocalHost(t, Config{PeerName: "host-dev"})
+	inv, err := auth.ParseInvite(host.InviteCode())
+	if err != nil {
+		t.Fatalf("ParseInvite: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, err := Join(ctx, inv, Config{PeerName: "client-dev"})
+	if err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	defer client.Close()
+
+	waitEvent(t, host.Events(), EventConnected, 2*time.Second)
+	origConnID := host.ActivePeer().ConnID()
+
+	// 1. Host sends initial text.
+	id1, err := host.SendText("from host 1")
+	if err != nil {
+		t.Fatalf("host SendText 1: %v", err)
+	}
+	if ev := waitEvent(t, client.Events(), EventTextReceived, 2*time.Second); ev.Body != "from host 1" || ev.MsgID != id1 {
+		t.Fatalf("unexpected msg 1: %+v", ev)
+	}
+	waitEvent(t, host.Events(), EventTextAck, 2*time.Second)
+
+	// 2. Host hands off SENDER role to Client over the same connection.
+	if err := host.HandoffRole(); err != nil {
+		t.Fatalf("host HandoffRole: %v", err)
+	}
+	if ev := waitEvent(t, client.Events(), EventRoleChanged, 2*time.Second); ev.Role != role.Sender {
+		t.Fatalf("expected client role SENDER, got %+v", ev)
+	}
+	if ev := waitEvent(t, host.Events(), EventRoleChanged, 2*time.Second); ev.Role != role.Receiver {
+		t.Fatalf("expected host role RECEIVER, got %+v", ev)
+	}
+	if _, err := host.SendText("should fail"); !errors.Is(err, ErrRoleViolation) {
+		t.Fatalf("expected ErrRoleViolation for host after handoff, got %v", err)
+	}
+
+	// 3. Client sends text as new SENDER.
+	id2, err := client.SendText("from client")
+	if err != nil {
+		t.Fatalf("client SendText: %v", err)
+	}
+	if ev := waitEvent(t, host.Events(), EventTextReceived, 2*time.Second); ev.Body != "from client" || ev.MsgID != id2 {
+		t.Fatalf("unexpected msg 2: %+v", ev)
+	}
+	waitEvent(t, client.Events(), EventTextAck, 2*time.Second)
+
+	// 4. Host requests role -> Client denies -> roles stay unchanged.
+	if err := host.RequestRole("need to send"); err != nil {
+		t.Fatalf("host RequestRole (deny): %v", err)
+	}
+	if ev := waitEvent(t, client.Events(), EventRoleRequested, 2*time.Second); ev.Reason != "need to send" {
+		t.Fatalf("unexpected role request: %+v", ev)
+	}
+	if err := client.DenyRole("still sending"); err != nil {
+		t.Fatalf("client DenyRole: %v", err)
+	}
+	if ev := waitEvent(t, host.Events(), EventRoleDenied, 2*time.Second); ev.Reason != "still sending" {
+		t.Fatalf("unexpected role denied: %+v", ev)
+	}
+	if client.Role() != role.Sender || host.ActivePeer().Role() != role.Receiver {
+		t.Fatal("roles should remain unchanged after deny")
+	}
+
+	// 5. Host requests role -> Client accepts -> roles swap back.
+	if err := host.RequestRole("ready now"); err != nil {
+		t.Fatalf("host RequestRole (accept): %v", err)
+	}
+	waitEvent(t, client.Events(), EventRoleRequested, 2*time.Second)
+	if err := client.AcceptRole(); err != nil {
+		t.Fatalf("client AcceptRole: %v", err)
+	}
+	if ev := waitEvent(t, client.Events(), EventRoleChanged, 2*time.Second); ev.Role != role.Receiver {
+		t.Fatalf("expected client role RECEIVER, got %+v", ev)
+	}
+	if ev := waitEvent(t, host.Events(), EventRoleChanged, 2*time.Second); ev.Role != role.Sender {
+		t.Fatalf("expected host role SENDER, got %+v", ev)
+	}
+
+	// 6. Host sends text again on the exact same connection ID.
+	id3, err := host.SendText("from host 2")
+	if err != nil {
+		t.Fatalf("host SendText 2: %v", err)
+	}
+	if ev := waitEvent(t, client.Events(), EventTextReceived, 2*time.Second); ev.Body != "from host 2" || ev.MsgID != id3 {
+		t.Fatalf("unexpected msg 3: %+v", ev)
+	}
+	if host.ActivePeer().ConnID() != origConnID {
+		t.Fatalf("connection ID changed across role swaps: got %s want %s", host.ActivePeer().ConnID(), origConnID)
+	}
+}
+
+func TestRoleSwapBlockedWhenTransferActive(t *testing.T) {
+	host := startLocalHost(t, Config{PeerName: "host-dev"})
+	inv, _ := auth.ParseInvite(host.InviteCode())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, err := Join(ctx, inv, Config{PeerName: "client-dev"})
+	if err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	defer client.Close()
+	waitEvent(t, host.Events(), EventConnected, 2*time.Second)
+
+	// Mark transfer active on Host (SENDER).
+	host.ActivePeer().SetTransferActive(true)
+	if err := host.HandoffRole(); !errors.Is(err, ErrTransferBusy) {
+		t.Fatalf("expected ErrTransferBusy on local handoff, got %v", err)
+	}
+
+	// Client sends ROLE_REQUEST -> Host responds ERROR(TRANSFER_BUSY), Client cancels pending state.
+	if err := client.RequestRole("interrupt"); err != nil {
+		t.Fatalf("client RequestRole: %v", err)
+	}
+	waitEvent(t, client.Events(), EventError, 2*time.Second)
+	if client.RoleState() != role.StateIdle {
+		t.Fatalf("expected client role state IDLE after TRANSFER_BUSY, got %s", client.RoleState())
+	}
+	if host.ActivePeer().Role() != role.Sender || client.Role() != role.Receiver {
+		t.Fatal("roles must remain unchanged when transfer is active")
+	}
+
+	// Once transfer finishes, role request succeeds cleanly.
+	host.ActivePeer().SetTransferActive(false)
+	if err := client.RequestRole("now idle"); err != nil {
+		t.Fatalf("client RequestRole after idle: %v", err)
+	}
+	waitEvent(t, host.Events(), EventRoleRequested, 2*time.Second)
+}

@@ -40,13 +40,13 @@
 ## Phase 2 — Role Swap (Handoff & Request) (Day 4)
 **Objective:** Turn-taking works bidirectionally over the existing TLS 1.3 / TCP socket without tearing down or re-binding listeners.
 
-- [ ] Enforce `SENDER`-only sending rule (`ROLE_VIOLATION` if `RECEIVER` tries to send).
-- [ ] Add `/handoff` command (`ROLE_HANDOFF` -> `ROLE_ACK`) for voluntary swap.
-- [ ] Add `/request-send` command (`ROLE_REQUEST`) for Receiver to ask for Sender role.
-- [ ] Add interactive prompt (`/accept-role` / `/deny-role`) on Sender side.
-- [ ] Guard role swap while an active unpaused transfer is streaming (`TRANSFER_BUSY`).
+- [x] Enforce `SENDER`-only sending rule (`ROLE_VIOLATION` if `RECEIVER` tries to send).
+- [x] Add `/handoff` command (`ROLE_HANDOFF` -> `ROLE_ACK`) for voluntary swap.
+- [x] Add `/request-send` command (`ROLE_REQUEST`) for Receiver to ask for Sender role.
+- [x] Add interactive prompt (`/accept-role` / `/deny-role`) on Sender side.
+- [x] Guard role swap while an active unpaused transfer is streaming (`TRANSFER_BUSY`).
 
-**Exit Criteria:** Host sends text -> Host hands off -> Client sends text -> Host requests role -> Client accepts -> Host sends text again, all on the same TCP connection.
+**Exit Criteria:** Host sends text -> Host hands off -> Client sends text -> Host requests role -> Client accepts -> Host sends text again, all on the same TCP connection. *(Passed via `TestRoleSwapHandoffRequestDenyAndAccept`.)*
 
 ---
 

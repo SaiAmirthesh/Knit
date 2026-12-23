@@ -201,9 +201,13 @@ func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), s
 			switch {
 			case line == "/help":
 				fmt.Println("Commands:")
-				fmt.Println("  /text <message>  Send a UTF-8 text message (SENDER only)")
-				fmt.Println("  /status          Show connection status and role")
-				fmt.Println("  /quit            Close session and exit")
+				fmt.Println("  /text <message>         Send a UTF-8 text message (SENDER only)")
+				fmt.Println("  /handoff                Hand off SENDER role to peer (SENDER only)")
+				fmt.Println("  /request-send [reason]  Request SENDER role from peer (RECEIVER only)")
+				fmt.Println("  /accept-role            Accept a pending role request (SENDER only)")
+				fmt.Println("  /deny-role [reason]     Deny a pending role request (SENDER only)")
+				fmt.Println("  /status                 Show connection status and role")
+				fmt.Println("  /quit                   Close session and exit")
 
 			case line == "/quit":
 				stop()
@@ -214,7 +218,55 @@ func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), s
 				if !ok {
 					fmt.Println("Status: waiting for peer")
 				} else {
-					fmt.Printf("Status: connected to %q | role=%s | conn=%s\n", p.PeerName(), p.Role(), p.ConnID())
+					fmt.Printf("Status: connected to %q | role=%s (%s) | conn=%s\n", p.PeerName(), p.Role(), p.RoleState(), p.ConnID())
+				}
+
+			case line == "/handoff":
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				if err := p.HandoffRole(); err != nil {
+					fmt.Printf("Handoff failed: %v\n", err)
+				} else {
+					fmt.Println("Handoff sent; waiting for peer acknowledgement...")
+				}
+
+			case line == "/request-send" || strings.HasPrefix(line, "/request-send "):
+				reason := strings.TrimSpace(strings.TrimPrefix(line, "/request-send"))
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				if err := p.RequestRole(reason); err != nil {
+					fmt.Printf("Role request failed: %v\n", err)
+				} else {
+					fmt.Println("Role request sent; waiting for peer decision...")
+				}
+
+			case line == "/accept-role":
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				if err := p.AcceptRole(); err != nil {
+					fmt.Printf("Accept role failed: %v\n", err)
+				}
+
+			case line == "/deny-role" || strings.HasPrefix(line, "/deny-role "):
+				reason := strings.TrimSpace(strings.TrimPrefix(line, "/deny-role"))
+				p, ok := getPeer()
+				if !ok {
+					fmt.Println("Not connected to a peer yet.")
+					continue
+				}
+				if err := p.DenyRole(reason); err != nil {
+					fmt.Printf("Deny role failed: %v\n", err)
+				} else {
+					fmt.Println("Denied peer role request.")
 				}
 
 			case strings.HasPrefix(line, "/text "):
@@ -252,6 +304,24 @@ func printEvent(ev session.Event) {
 			id = id[:8]
 		}
 		fmt.Printf("[ack] %s received message %s\n", ev.PeerName, id)
+	case session.EventRoleChanged:
+		if ev.Reason != "" {
+			fmt.Printf("[role] now %s (%s)\n", ev.Role, ev.Reason)
+		} else {
+			fmt.Printf("[role] now %s\n", ev.Role)
+		}
+	case session.EventRoleRequested:
+		if ev.Reason != "" {
+			fmt.Printf("[role-request] %q asks to become SENDER (%s). Run /accept-role or /deny-role [reason]\n", ev.PeerName, ev.Reason)
+		} else {
+			fmt.Printf("[role-request] %q asks to become SENDER. Run /accept-role or /deny-role [reason]\n", ev.PeerName)
+		}
+	case session.EventRoleDenied:
+		if ev.Reason != "" {
+			fmt.Printf("[role-denied] %q kept SENDER role (%s)\n", ev.PeerName, ev.Reason)
+		} else {
+			fmt.Printf("[role-denied] %q kept SENDER role\n", ev.PeerName)
+		}
 	case session.EventRejected:
 		fmt.Printf("[rejected] %s\n", ev.Reason)
 	case session.EventLocked:

@@ -30,21 +30,25 @@ var (
 	ErrTextEmpty     = errors.New("session: text message cannot be empty")
 	ErrPeerBusy      = errors.New("session: host already has 2 connected devices")
 	ErrPairingLocked = errors.New("session: host pairing is locked")
+	ErrTransferBusy  = errors.New("session: cannot swap roles while a transfer is active")
 )
 
 // EventType identifies lifecycle and messaging events emitted by Session / Host.
 type EventType string
 
 const (
-	EventListening    EventType = "listening"
-	EventConnected    EventType = "connected"
-	EventDisconnected EventType = "disconnected"
-	EventTextReceived EventType = "text_received"
-	EventTextAck      EventType = "text_ack"
-	EventRejected     EventType = "peer_rejected"
-	EventLocked       EventType = "pairing_locked"
-	EventTTLExpired   EventType = "ttl_expired"
-	EventError        EventType = "error"
+	EventListening     EventType = "listening"
+	EventConnected     EventType = "connected"
+	EventDisconnected  EventType = "disconnected"
+	EventTextReceived  EventType = "text_received"
+	EventTextAck       EventType = "text_ack"
+	EventRoleChanged   EventType = "role_changed"
+	EventRoleRequested EventType = "role_requested"
+	EventRoleDenied    EventType = "role_denied"
+	EventRejected      EventType = "peer_rejected"
+	EventLocked        EventType = "pairing_locked"
+	EventTTLExpired    EventType = "ttl_expired"
+	EventError         EventType = "error"
 )
 
 // Event delivers asynchronous session updates to CLI / future Web / Mobile UIs.
@@ -99,8 +103,9 @@ type PeerSession struct {
 	dataCh chan protocol.Frame
 	events chan Event
 
-	lastSeen atomic.Int64
-	done     chan struct{}
+	lastSeen       atomic.Int64
+	transferActive atomic.Bool
+	done           chan struct{}
 	closeOnce sync.Once
 	wg       sync.WaitGroup
 	onClose  func()
@@ -135,6 +140,99 @@ func (s *PeerSession) PeerName() string { return s.peerName }
 
 // Role returns the local peer's current logical role (SENDER or RECEIVER).
 func (s *PeerSession) Role() role.Role { return s.roleMgr.Current() }
+
+// RoleState returns the local peer's current role-swap state.
+func (s *PeerSession) RoleState() role.State { return s.roleMgr.State() }
+
+// SetTransferActive toggles the FR-15 role-swap guard while an unpaused chunk transfer is streaming.
+func (s *PeerSession) SetTransferActive(active bool) { s.transferActive.Store(active) }
+
+// HandoffRole voluntarily hands off the SENDER role to the peer over the existing socket.
+func (s *PeerSession) HandoffRole() error {
+	if s.transferActive.Load() {
+		return ErrTransferBusy
+	}
+	if err := s.roleMgr.BeginHandoff(); err != nil {
+		return err
+	}
+	f, err := protocol.NewJSONFrame(protocol.MsgRoleHandoff, protocol.RoleDecisionPayload{
+		NewSender: s.peerName,
+	})
+	if err != nil {
+		s.roleMgr.CancelHandoff()
+		return err
+	}
+	if err := s.enqueueCtrl(f); err != nil {
+		s.roleMgr.CancelHandoff()
+		return err
+	}
+	return nil
+}
+
+// RequestRole asks the current SENDER for permission to become SENDER.
+func (s *PeerSession) RequestRole(reason string) error {
+	if s.transferActive.Load() {
+		return ErrTransferBusy
+	}
+	if err := s.roleMgr.BeginRequest(); err != nil {
+		return err
+	}
+	f, err := protocol.NewJSONFrame(protocol.MsgRoleRequest, protocol.RoleRequestPayload{
+		Reason: reason,
+	})
+	if err != nil {
+		s.roleMgr.CancelRequest()
+		return err
+	}
+	if err := s.enqueueCtrl(f); err != nil {
+		s.roleMgr.CancelRequest()
+		return err
+	}
+	return nil
+}
+
+// AcceptRole approves a pending ROLE_REQUEST and immediately relinquishes the SENDER role.
+func (s *PeerSession) AcceptRole() error {
+	if s.transferActive.Load() {
+		return ErrTransferBusy
+	}
+	newRole, err := s.roleMgr.AcceptPendingRequest()
+	if err != nil {
+		return err
+	}
+	f, err := protocol.NewJSONFrame(protocol.MsgRoleAccept, protocol.RoleDecisionPayload{
+		NewSender: s.peerName,
+	})
+	if err != nil {
+		s.roleMgr.Set(role.Sender)
+		return err
+	}
+	if err := s.enqueueCtrl(f); err != nil {
+		s.roleMgr.Set(role.Sender)
+		return err
+	}
+	emit(s.events, Event{
+		Type:     EventRoleChanged,
+		PeerName: s.peerName,
+		Role:     newRole,
+		Reason:   "accepted peer role request",
+	})
+	return nil
+}
+
+// DenyRole denies a pending ROLE_REQUEST and retains the SENDER role.
+func (s *PeerSession) DenyRole(reason string) error {
+	if err := s.roleMgr.DenyPendingRequest(); err != nil {
+		return err
+	}
+	f, err := protocol.NewJSONFrame(protocol.MsgRoleDeny, protocol.RoleDecisionPayload{
+		Reason: reason,
+	})
+	if err != nil {
+		return err
+	}
+	return s.enqueueCtrl(f)
+}
 
 // Done is closed when the peer connection terminates.
 func (s *PeerSession) Done() <-chan struct{} { return s.done }
@@ -272,27 +370,109 @@ func (s *PeerSession) handleFrame(f protocol.Frame) {
 	case protocol.MsgPong:
 		// lastSeen already updated.
 
-	case protocol.MsgTextMsg:
-		if s.roleMgr.CanSend() {
-			// Local peer is SENDER, so remote peer is RECEIVER and cannot send payloads.
-			errFrame, err := protocol.NewJSONFrame(protocol.MsgError, protocol.ErrorPayload{
-				Code:    protocol.ErrCodeRoleViolation,
-				Message: "only the current SENDER may send TEXT_MSG",
-			})
-			if err == nil {
-				_ = s.enqueueCtrl(errFrame)
+	case protocol.MsgRoleHandoff:
+		if s.transferActive.Load() {
+			s.sendError(protocol.ErrCodeTransferBusy, "cannot accept handoff while transfer is active")
+			return
+		}
+		newRole, err := s.roleMgr.ReceiveHandoff()
+		if err != nil {
+			s.sendError(protocol.ErrCodeRoleViolation, err.Error())
+			return
+		}
+		ack, err := protocol.NewJSONFrame(protocol.MsgRoleAck, protocol.RoleDecisionPayload{
+			NewSender: s.cfg.PeerName,
+		})
+		if err == nil {
+			_ = s.enqueueCtrl(ack)
+		}
+		emit(s.events, Event{
+			Type:     EventRoleChanged,
+			PeerName: s.peerName,
+			Role:     newRole,
+			Reason:   "peer handed off sender role",
+		})
+
+	case protocol.MsgRoleRequest:
+		if s.transferActive.Load() {
+			s.sendError(protocol.ErrCodeTransferBusy, "cannot request role while transfer is active")
+			return
+		}
+		var req protocol.RoleRequestPayload
+		if len(f.Payload) > 0 {
+			if err := protocol.DecodeJSON(f, &req); err != nil {
+				s.sendError(protocol.ErrCodeBadFrame, "invalid ROLE_REQUEST payload")
+				return
 			}
+		}
+		accepted, err := s.roleMgr.ReceiveRequest(req.Reason)
+		if err != nil {
+			s.sendError(protocol.ErrCodeRoleViolation, err.Error())
+			return
+		}
+		if accepted {
+			emit(s.events, Event{
+				Type:     EventRoleRequested,
+				PeerName: s.peerName,
+				Reason:   req.Reason,
+			})
+		}
+
+	case protocol.MsgRoleAccept:
+		newRole, err := s.roleMgr.ReceiveAccept()
+		if err != nil {
+			s.sendError(protocol.ErrCodeBadFrame, err.Error())
+			return
+		}
+		ack, err := protocol.NewJSONFrame(protocol.MsgRoleAck, protocol.RoleDecisionPayload{
+			NewSender: s.cfg.PeerName,
+		})
+		if err == nil {
+			_ = s.enqueueCtrl(ack)
+		}
+		emit(s.events, Event{
+			Type:     EventRoleChanged,
+			PeerName: s.peerName,
+			Role:     newRole,
+			Reason:   "peer accepted your role request",
+		})
+
+	case protocol.MsgRoleDeny:
+		var dec protocol.RoleDecisionPayload
+		if len(f.Payload) > 0 {
+			_ = protocol.DecodeJSON(f, &dec)
+		}
+		if err := s.roleMgr.ReceiveDeny(); err != nil {
+			return
+		}
+		emit(s.events, Event{
+			Type:     EventRoleDenied,
+			PeerName: s.peerName,
+			Reason:   dec.Reason,
+		})
+
+	case protocol.MsgRoleAck:
+		if s.roleMgr.State() == role.StateHandoffSent {
+			newRole, err := s.roleMgr.CompleteHandoff()
+			if err == nil {
+				emit(s.events, Event{
+					Type:     EventRoleChanged,
+					PeerName: s.peerName,
+					Role:     newRole,
+					Reason:   "handoff acknowledged by peer",
+				})
+			}
+		}
+
+	case protocol.MsgTextMsg:
+		if s.roleMgr.Current() == role.Sender {
+			// Local peer is SENDER, so remote peer is RECEIVER and cannot send payloads.
+			s.sendError(protocol.ErrCodeRoleViolation, "only the current SENDER may send TEXT_MSG")
 			return
 		}
 		var msg protocol.TextMsgPayload
 		if err := protocol.DecodeJSON(f, &msg); err != nil {
-			errFrame, fErr := protocol.NewJSONFrame(protocol.MsgError, protocol.ErrorPayload{
-				Code:    protocol.ErrCodeBadFrame,
-				Message: "invalid TEXT_MSG payload",
-			})
-			if fErr == nil {
-				_ = s.enqueueCtrl(errFrame)
-			}
+			s.sendError(protocol.ErrCodeBadFrame, "invalid TEXT_MSG payload")
 			return
 		}
 		ack, err := protocol.NewJSONFrame(protocol.MsgTextAck, protocol.TextAckPayload{MsgID: msg.MsgID})
@@ -319,6 +499,10 @@ func (s *PeerSession) handleFrame(f protocol.Frame) {
 	case protocol.MsgError:
 		var ep protocol.ErrorPayload
 		if err := protocol.DecodeJSON(f, &ep); err == nil {
+			if ep.Code == protocol.ErrCodeTransferBusy {
+				s.roleMgr.CancelHandoff()
+				s.roleMgr.CancelRequest()
+			}
 			emit(s.events, Event{
 				Type:   EventError,
 				Reason: fmt.Sprintf("%s: %s", ep.Code, ep.Message),
@@ -327,14 +511,18 @@ func (s *PeerSession) handleFrame(f protocol.Frame) {
 		}
 
 	default:
-		// Phase 2/3 handlers (ROLE_*, TRANSFER_*) plug in here.
-		errFrame, err := protocol.NewJSONFrame(protocol.MsgError, protocol.ErrorPayload{
-			Code:    protocol.ErrCodeBadFrame,
-			Message: fmt.Sprintf("unsupported message type 0x%02x in current phase", f.Type),
-		})
-		if err == nil {
-			_ = s.enqueueCtrl(errFrame)
-		}
+		// Phase 3 handlers (TRANSFER_*) plug in here.
+		s.sendError(protocol.ErrCodeBadFrame, fmt.Sprintf("unsupported message type 0x%02x in current phase", f.Type))
+	}
+}
+
+func (s *PeerSession) sendError(code, message string) {
+	errFrame, err := protocol.NewJSONFrame(protocol.MsgError, protocol.ErrorPayload{
+		Code:    code,
+		Message: message,
+	})
+	if err == nil {
+		_ = s.enqueueCtrl(errFrame)
 	}
 }
 
@@ -473,6 +661,42 @@ func (h *Host) SendText(body string) (string, error) {
 		return "", ErrSessionClosed
 	}
 	return peer.SendText(body)
+}
+
+// HandoffRole voluntarily hands off SENDER role via the active peer session.
+func (h *Host) HandoffRole() error {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return ErrSessionClosed
+	}
+	return peer.HandoffRole()
+}
+
+// RequestRole asks the current SENDER peer for the SENDER role.
+func (h *Host) RequestRole(reason string) error {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return ErrSessionClosed
+	}
+	return peer.RequestRole(reason)
+}
+
+// AcceptRole approves a pending ROLE_REQUEST on the active peer session.
+func (h *Host) AcceptRole() error {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return ErrSessionClosed
+	}
+	return peer.AcceptRole()
+}
+
+// DenyRole denies a pending ROLE_REQUEST on the active peer session.
+func (h *Host) DenyRole(reason string) error {
+	peer := h.ActivePeer()
+	if peer == nil {
+		return ErrSessionClosed
+	}
+	return peer.DenyRole(reason)
 }
 
 // Close shuts down the listener and any active peer session.
