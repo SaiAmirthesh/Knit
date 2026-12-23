@@ -4,3 +4,4 @@ out
 .env*.local
 next-env.d.ts
 .env
+core/bin
