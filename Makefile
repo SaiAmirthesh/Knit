@@ -1,4 +1,4 @@
-.PHONY: help setup setup-backend setup-frontend dev-backend dev-frontend run-host build build-backend build-frontend test vet typecheck clean
+.PHONY: help setup setup-backend setup-frontend dev-backend dev-frontend run-host build build-backend build-frontend test vet fmt fmt-check typecheck cross-build check check-backend check-frontend clean
 
 CORE_DIR := core
 WEB_DIR := web
@@ -44,8 +44,30 @@ test: ## Run Go tests with race detector
 vet: ## Run go vet on core/
 	cd $(CORE_DIR) && go vet ./...
 
+fmt: ## Format Go files with gofmt
+	cd $(CORE_DIR) && gofmt -w .
+
+fmt-check: ## Verify Go files are gofmt-formatted
+	@unformatted=$$(cd $(CORE_DIR) && gofmt -l .); \
+	if [ -n "$$unformatted" ]; then \
+		echo "Unformatted Go files (run 'make fmt'):"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
+
+cross-build: ## Cross-compile Go core for Linux, macOS, and Windows (no CGo)
+	cd $(CORE_DIR) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+	cd $(CORE_DIR) && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...
+	cd $(CORE_DIR) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+
 typecheck: ## Run TypeScript typecheck on web/
 	cd $(WEB_DIR) && bunx tsc --noEmit
+
+check-backend: fmt-check vet test build-backend cross-build ## Run all backend CI checks
+
+check-frontend: typecheck build-frontend ## Run all frontend CI checks (uses installed node_modules)
+
+check: check-backend check-frontend ## Run full CI pipeline checks locally before pushing
 
 clean: ## Remove build artifacts (core/bin and web/.next)
 	rm -rf $(BIN_DIR) $(WEB_DIR)/.next $(WEB_DIR)/out

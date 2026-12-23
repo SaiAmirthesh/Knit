@@ -143,8 +143,8 @@ type PeerSession struct {
 
 	done      chan struct{}
 	closeOnce sync.Once
-	wg       sync.WaitGroup
-	onClose  func()
+	wg        sync.WaitGroup
+	onClose   func()
 }
 
 func newPeerSession(conn transport.Conn, connID, peerName string, initialRole role.Role, cfg Config, events chan Event, onClose func()) *PeerSession {

@@ -112,9 +112,10 @@ cd core && go run ./cmd/Knit join '<invite-code-printed-by-host>'
 ## Testing & Building
 
 ```bash
-make test          # Run Go unit & integration tests with race detector
+make check         # Run all CI pipeline checks locally (fmt, vet, test, build, cross-compile, typecheck)
+make test          # Run Go tests with race detector
 make vet           # Run go vet on core/
-make typecheck     # Run TypeScript check on web/
+make typecheck     # Run TypeScript typecheck on web/
 make build         # Build core binary (core/bin/knit) and Next.js production bundle
 make clean         # Remove build artifacts (core/bin, web/.next)
 ```

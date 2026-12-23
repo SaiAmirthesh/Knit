@@ -22,39 +22,39 @@ const (
 	ChunkHeaderSize = 32
 
 	// Payload size caps enforced on decode to prevent OOM DoS.
-	MaxControlPayload = 64 * 1024                  // 64 KiB for JSON control frames
-	MaxTextPayload    = (1 << 20) + (64 * 1024)    // 1 MiB text + JSON envelope
-	MaxDataPayload    = 16 << 20                   // 16 MiB for binary CHUNK_DATA
+	MaxControlPayload = 64 * 1024               // 64 KiB for JSON control frames
+	MaxTextPayload    = (1 << 20) + (64 * 1024) // 1 MiB text + JSON envelope
+	MaxDataPayload    = 16 << 20                // 16 MiB for binary CHUNK_DATA
 )
 
 // Message types defined in docs/SRS.md section 5.
 type MsgType uint8
 
 const (
-	MsgHello          MsgType = 0x01
-	MsgHelloAck       MsgType = 0x02
-	MsgAuth           MsgType = 0x03
-	MsgAuthOK         MsgType = 0x04
-	MsgAuthErr        MsgType = 0x05
-	MsgPing           MsgType = 0x10
-	MsgPong           MsgType = 0x11
-	MsgRoleRequest    MsgType = 0x20
-	MsgRoleAccept     MsgType = 0x21
-	MsgRoleDeny       MsgType = 0x22
-	MsgRoleHandoff    MsgType = 0x23
-	MsgRoleAck        MsgType = 0x24
-	MsgTextMsg        MsgType = 0x30
-	MsgTextAck        MsgType = 0x31
-	MsgTransferInit   MsgType = 0x40
-	MsgTransferAccept MsgType = 0x41
-	MsgTransferReject MsgType = 0x42
-	MsgChunkData      MsgType = 0x43
-	MsgChunkAck       MsgType = 0x44
-	MsgTransferCommit MsgType = 0x45
-	MsgTransferDone   MsgType = 0x46
-	MsgTransferAbort  MsgType = 0x47
+	MsgHello           MsgType = 0x01
+	MsgHelloAck        MsgType = 0x02
+	MsgAuth            MsgType = 0x03
+	MsgAuthOK          MsgType = 0x04
+	MsgAuthErr         MsgType = 0x05
+	MsgPing            MsgType = 0x10
+	MsgPong            MsgType = 0x11
+	MsgRoleRequest     MsgType = 0x20
+	MsgRoleAccept      MsgType = 0x21
+	MsgRoleDeny        MsgType = 0x22
+	MsgRoleHandoff     MsgType = 0x23
+	MsgRoleAck         MsgType = 0x24
+	MsgTextMsg         MsgType = 0x30
+	MsgTextAck         MsgType = 0x31
+	MsgTransferInit    MsgType = 0x40
+	MsgTransferAccept  MsgType = 0x41
+	MsgTransferReject  MsgType = 0x42
+	MsgChunkData       MsgType = 0x43
+	MsgChunkAck        MsgType = 0x44
+	MsgTransferCommit  MsgType = 0x45
+	MsgTransferDone    MsgType = 0x46
+	MsgTransferAbort   MsgType = 0x47
 	MsgTransferAborted MsgType = 0x48
-	MsgError          MsgType = 0xFF
+	MsgError           MsgType = 0xFF
 )
 
 // Common protocol error codes.
@@ -70,9 +70,9 @@ const (
 )
 
 var (
-	ErrVersionMismatch = errors.New("protocol: version mismatch")
-	ErrFrameTooLarge   = errors.New("protocol: frame payload exceeds limit")
-	ErrInvalidChunk    = errors.New("protocol: invalid chunk frame")
+	ErrVersionMismatch  = errors.New("protocol: version mismatch")
+	ErrFrameTooLarge    = errors.New("protocol: frame payload exceeds limit")
+	ErrInvalidChunk     = errors.New("protocol: invalid chunk frame")
 	ErrChunkCRCMismatch = errors.New("protocol: chunk CRC32 mismatch")
 )
 

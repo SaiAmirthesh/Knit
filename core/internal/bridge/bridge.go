@@ -752,9 +752,9 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 
 	bindAddr := net.JoinHostPort(req.Bind, strconv.Itoa(req.Port))
 	h, err := session.StartHost(bindAddr, strings.TrimSpace(req.AdvertiseHost), session.Config{
-		PeerName: req.Name,
+		PeerName:   req.Name,
 		PairingTTL: ttl,
-		DestDir:  s.destDir,
+		DestDir:    s.destDir,
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
