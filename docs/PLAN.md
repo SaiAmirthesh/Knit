@@ -7,8 +7,8 @@
 ## Phase 0 — Foundation & Skeleton (Day 1)
 **Objective:** Lock down module layout, shared types, and protocol constants with zero external dependencies.
 
-- [ ] Confirm Go module structure inside `core/` (`module Knit`, Go 1.22+).
-- [ ] Create packages under `core/internal/`:
+- [x] Confirm Go module structure inside `core/` (`module Knit`, Go 1.22+).
+- [x] Create packages under `core/internal/`:
   - `protocol/` (frame header, message IDs, JSON control structs, binary `CHUNK_DATA` codec)
   - `auth/` (token generator, invite code encode/parse, HMAC helpers, attempt limiter)
   - `transport/` (ephemeral TLS 1.3 cert + fingerprint, pinned client dialer, 1-to-1 Host listener)
@@ -16,24 +16,24 @@
   - `role/` (logical `SENDER`/`RECEIVER` state machine)
   - `transfer/` (chunked reader/writer, CRC32 + SHA-256 verification, resume, rollback)
   - `session/` (orchestrator exposing clean methods + event channel)
-- [ ] Add unit tests for `protocol` frame round-trips, oversized frame rejection, and `auth` code parsing/HMAC verification.
+- [x] Add unit tests for `protocol` frame round-trips, oversized frame rejection, and `auth` code parsing/HMAC verification.
 
-**Exit Criteria:** `go test ./...` passes inside `core/` for frame codec and invite-code/HMAC auth.
+**Exit Criteria:** `go test ./...` passes inside `core/` for frame codec and invite-code/HMAC auth. *(Passed)*
 
 ---
 
 ## Phase 1 — Secure Pairing & Text Chat MVP (Days 2–3)
 **Objective:** Two CLI instances connect using a code (`IP:Port` + password + cert fingerprint) and exchange text safely.
 
-- [ ] Implement `knit host [--port 9443] [--ttl 10m]` printing the invite code `knit://<ip>:<port>#<token>.<fp>`.
-- [ ] Implement `knit join <code>` (or `--addr`, `--token`, `--fp`) connecting over TLS 1.3 with **mandatory** SHA-256 cert fingerprint pinning.
-- [ ] Implement `HELLO` -> `HELLO_ACK` (32-byte random `server_nonce`) -> `AUTH` (`HMAC-SHA256(token, server_nonce)`) -> `AUTH_OK` / `AUTH_ERR` handshake using constant-time comparison (raw token never sent on wire).
-- [ ] Enforce **2-device max** (3rd peer immediately gets `ERROR(BUSY)`).
-- [ ] Enforce **5-attempt auth lockout** (closes listener and invalidates token after 5 consecutive failures).
-- [ ] Add `PING`/`PONG` keepalive (15s interval, 45s timeout).
-- [ ] Add `/text <message>` command (`TEXT_MSG` / `TEXT_ACK`).
+- [x] Implement `knit host [--port 9443] [--ttl 10m]` printing the invite code `knit://<ip>:<port>#<token>.<fp>`.
+- [x] Implement `knit join <code>` (or `--addr`, `--token`, `--fp`) connecting over TLS 1.3 with **mandatory** SHA-256 cert fingerprint pinning.
+- [x] Implement `HELLO` -> `HELLO_ACK` (32-byte random `server_nonce`) -> `AUTH` (`HMAC-SHA256(token, server_nonce)`) -> `AUTH_OK` / `AUTH_ERR` handshake using constant-time comparison (raw token never sent on wire).
+- [x] Enforce **2-device max** (3rd peer immediately gets `ERROR(BUSY)`).
+- [x] Enforce **5-attempt auth lockout** (closes listener and invalidates token after 5 consecutive failures).
+- [x] Add `PING`/`PONG` keepalive (15s interval, 45s timeout).
+- [x] Add `/text <message>` command (`TEXT_MSG` / `TEXT_ACK`).
 
-**Exit Criteria:** Two terminals connect over loopback and LAN; wrong password fails; 3rd terminal gets rejected; text messages round-trip with ACKs.
+**Exit Criteria:** Two terminals connect over loopback and LAN; wrong password fails; 3rd terminal gets rejected; text messages round-trip with ACKs. *(Loopback verified via `session` integration tests.)*
 
 ---
 
