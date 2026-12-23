@@ -1,0 +1,22 @@
+"use client";
+
+import type { Session } from "../session";
+import { MessagePanel } from "./MessagePanel";
+import { RoleBar } from "./RoleBar";
+import { TransferPanel } from "./TransferPanel";
+
+export function Workspace(session: Session) {
+  return (
+    <div className="border-b border-[var(--line)]">
+      <RoleBar {...session} />
+      <div className="grid gap-5 p-6 lg:grid-cols-5">
+        <div className="lg:col-span-2">
+          <TransferPanel {...session} />
+        </div>
+        <div className="lg:col-span-3">
+          <MessagePanel {...session} />
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg: #070807;
+  --surface: #0c0e0c;
+  --surface-2: #111411;
+  --line: #232723;
+  --line-strong: #353b35;
+  --ink: #f5f7f5;
+  --muted: #9da49d;
+  --signal: #23f670;
+  --signal-dim: #124b24;
+  --signal-soft: rgba(35, 246, 112, 0.1);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background: var(--bg);
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: Arial, Helvetica, sans-serif;
+    overflow-wrap: anywhere;
+  }
+
+  ::selection {
+    background: var(--signal);
+    color: #041407;
+  }
+
+  button:enabled,
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--signal);
+    outline-offset: 2px;
+  }
+}
+
+.knit-strip {
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: var(--signal);
+  color: #041407;
+}
+
+.knit-shell {
+  width: min(1200px, 94%);
+  margin-inline: auto;
+  border-inline: 1px solid var(--line);
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.knit-eyebrow {
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--signal);
+}
+
+.knit-grid-bg {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size: 6px 6px;
+}
+
+.knit-radar-bg {
+  background:
+    radial-gradient(ellipse at 92% 6%, rgba(226, 255, 178, 0.85), transparent 42%),
+    radial-gradient(ellipse at 10% 98%, #070807 10%, transparent 66%),
+    linear-gradient(160deg, #c9ff8a 0%, #44d637 32%, #115e24 66%, #05110a 100%);
+}
+
+.knit-glow-card {
+  background:
+    radial-gradient(circle at 50% 0%, rgba(35, 246, 112, 0.16), transparent 65%),
+    var(--surface);
+}
+
+.knit-watermark {
+  font-size: clamp(72px, 19vw, 220px);
+  line-height: 0.8;
+  font-weight: 600;
+  letter-spacing: -0.06em;
+  color: rgba(255, 255, 255, 0.055);
+  user-select: none;
+}
+
+.knit-crosshair {
+  position: relative;
+}
+
+.knit-crosshair::before {
+  content: "+";
+  position: absolute;
+  top: -8px;
+  left: -5px;
+  font: 14px/1 ui-monospace, monospace;
+  color: #6f776f;
+  pointer-events: none;
+  z-index: 2;
+}
