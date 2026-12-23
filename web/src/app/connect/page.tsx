@@ -125,13 +125,6 @@ export default function ConnectPage() {
       {connected ? <Workspace {...session} /> : <Pairing {...session} />}
 
       <Activity {...session} open={activityOpen} onToggle={setActivityOpen} />
-
-      <footer className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 font-mono text-[11px] uppercase tracking-wider text-[#9da49d]">
-        <span>
-          Downloads save directly to <code className="text-[#23f670]">{snap.dest_dir}</code>
-        </span>
-        <span>2 devices max · No cloud server</span>
-      </footer>
     </>
   );
 }
