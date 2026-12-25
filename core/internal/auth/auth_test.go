@@ -62,8 +62,81 @@ func TestParseInvitePartsAndErrors(t *testing.T) {
 	if _, err := ParseInvite("https://127.0.0.1:9443#abc.def"); !errors.Is(err, ErrInvalidInvite) {
 		t.Fatalf("expected ErrInvalidInvite for bad scheme, got %v", err)
 	}
-	if _, err := ParseInvite("knit://127.0.0.1:9443#missingdot"); !errors.Is(err, ErrInvalidInvite) {
-		t.Fatalf("expected ErrInvalidInvite for missing fingerprint, got %v", err)
+	if _, err := ParseInvite("knit://127.0.0.1:9443#short"); !errors.Is(err, ErrInvalidInvite) {
+		t.Fatalf("expected ErrInvalidInvite for short code < 7 chars, got %v", err)
+	}
+	if _, err := ParseInvite("knit://127.0.0.1:9443#toolongcode"); !errors.Is(err, ErrInvalidInvite) {
+		t.Fatalf("expected ErrInvalidInvite for invalid fragment, got %v", err)
+	}
+}
+
+func TestShortCodeInviteEncodeParseAndBoundHMAC(t *testing.T) {
+	code, err := GenerateShortCode()
+	if err != nil {
+		t.Fatalf("GenerateShortCode: %v", err)
+	}
+	if !IsValidShortCode(code) {
+		t.Fatalf("generated invalid short code %q", code)
+	}
+
+	// Include tricky URI/shell ASCII chars (%, #, ?, ., /, \, ', ") to ensure verbatim parsing.
+	for _, sample := range []string{code, "%#?.ab!", "a/b\\c'\"", "0~9!@$&", "a.b.c.d"} {
+		for _, tc := range []struct {
+			name string
+			host string
+			port int
+		}{
+			{"ipv4", "192.168.1.42", 9443},
+			{"ipv6", "2001:db8::1", 9443},
+		} {
+			in := Invite{Host: tc.host, Port: tc.port, Code: sample, Token: DeriveTokenFromCode(sample)}
+			encoded, err := in.Encode()
+			if err != nil {
+				t.Fatalf("Encode(%s, %q): %v", tc.name, sample, err)
+			}
+			out, err := ParseInvite(encoded)
+			if err != nil {
+				t.Fatalf("ParseInvite(%q): %v", encoded, err)
+			}
+			if out.Host != tc.host || out.Port != tc.port || out.Code != sample {
+				t.Fatalf("round-trip mismatch: got %+v, want host=%s port=%d code=%q", out, tc.host, tc.port, sample)
+			}
+			if out.HasPin() {
+				t.Fatalf("expected short code invite to have HasPin()==false")
+			}
+			if EncodeToken(out.Token) != EncodeToken(in.Token) {
+				t.Fatalf("derived token mismatch for %q", sample)
+			}
+		}
+	}
+
+	// Reject whitespace / control characters / wrong length.
+	for _, bad := range []string{"abc def", "abcdef", "abcdefgh", "abc\tdef", "abc\x7fdef"} {
+		if IsValidShortCode(bad) {
+			t.Fatalf("expected invalid short code %q to be rejected", bad)
+		}
+	}
+
+	// Case-sensitivity: changing case yields a different derived token.
+	tLower := DeriveTokenFromCode("abcdefg")
+	tUpper := DeriveTokenFromCode("Abcdefg")
+	if EncodeToken(tLower) == EncodeToken(tUpper) {
+		t.Fatal("expected short codes to be case-sensitive")
+	}
+
+	// Certificate-bound HMAC rejects a mismatched cert fingerprint.
+	nonce, err := GenerateNonce()
+	if err != nil {
+		t.Fatalf("GenerateNonce: %v", err)
+	}
+	fp1 := sha256.Sum256([]byte("real-host-cert"))
+	fp2 := sha256.Sum256([]byte("mitm-cert"))
+	mac := ComputeBoundAuthMAC(tLower, nonce, fp1)
+	if !VerifyBoundAuthMAC(tLower, nonce, fp1, mac) {
+		t.Fatal("expected matching cert-bound MAC to verify")
+	}
+	if VerifyBoundAuthMAC(tLower, nonce, fp2, mac) {
+		t.Fatal("expected mismatched cert fingerprint to fail verification")
 	}
 }
 

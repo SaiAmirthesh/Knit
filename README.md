@@ -9,7 +9,7 @@ Knit connects **exactly two devices** directly using a one-time invite code, wit
 ## Features
 
 - **Strictly 2 devices max** — once the second device joins, any extra connection attempt is immediately rejected.
-- **One-time invite code** — `knit://<host>:<port>#<token>.<fingerprint>` over **QUIC (UDP + TLS 1.3)** with mandatory certificate pinning, HMAC-SHA256 challenge-response auth, and **5-attempt lockout**.
+- **One-time invite code** — `knit://<host>:<port>#<7-char-ascii-code>` over **QUIC (UDP + TLS 1.3)** with certificate-bound HMAC-SHA256 challenge-response auth and **5-attempt lockout**.
 - **Large files, resumable** — files and images stream as **1 MiB** raw binary chunks (zero encoding bloat) with per-chunk CRC32 and full-file SHA-256 verification. Interrupted transfers resume automatically instead of restarting from 0%.
 - **Safe staging & rollback** — incoming data writes to `Downloads/Knit/.knit/` and moves atomically into `Downloads/Knit/` only after verification. Aborting/rolling back deletes temporary files cleanly.
 - **Turn-taking role swap** — send voluntarily (`Let Them Send` / `/handoff`) or ask for a turn (`Ask to Send` / `/request-send`) over the same live connection.

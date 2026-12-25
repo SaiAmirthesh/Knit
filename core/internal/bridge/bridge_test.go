@@ -58,6 +58,9 @@ func TestBridgeHostJoinAndTextEndToEnd(t *testing.T) {
 	if hostSnap.Status != "listening" || hostSnap.InviteCode == "" {
 		t.Fatalf("unexpected host snap: %+v", hostSnap)
 	}
+	if hash := bytes.IndexByte([]byte(hostSnap.InviteCode), '#'); hash < 0 || len(hostSnap.InviteCode[hash+1:]) != 7 {
+		t.Fatalf("expected 7-char code after '#', got %q", hostSnap.InviteCode)
+	}
 	if hostSnap.Messages == nil || hostSnap.CompletedFiles == nil || hostSnap.Logs == nil {
 		t.Fatalf("expected non-nil slices in JSON snapshot, got messages=%v completed=%v logs=%v",
 			hostSnap.Messages, hostSnap.CompletedFiles, hostSnap.Logs)

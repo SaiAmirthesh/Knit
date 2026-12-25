@@ -85,18 +85,28 @@ func (h *QUICHostListener) Close() error {
 // DialQUICPinned connects to addr over QUIC (UDP + TLS 1.3) and strictly verifies that the
 // Host's leaf certificate SHA-256 digest matches expectedFingerprint in constant time.
 func DialQUICPinned(ctx context.Context, addr string, expectedFingerprint [sha256.Size]byte) (Conn, error) {
+	conn, _, err := DialQUICWithCert(ctx, addr, expectedFingerprint, true)
+	return conn, err
+}
+
+// DialQUICWithCert connects to addr over QUIC (UDP + TLS 1.3) and returns the leaf certificate's
+// SHA-256 fingerprint so callers can bind application-layer authentication to the TLS session.
+// When requirePin is true, the fingerprint must also match expectedFingerprint in constant time.
+func DialQUICWithCert(ctx context.Context, addr string, expectedFingerprint [sha256.Size]byte, requirePin bool) (Conn, [sha256.Size]byte, error) {
+	var peerFP [sha256.Size]byte
 	tlsCfg := &tls.Config{
 		MinVersion:         tls.VersionTLS13,
 		NextProtos:         []string{QUICProto},
-		InsecureSkipVerify: true, // Pinning enforced strictly by VerifyPeerCertificate below.
+		InsecureSkipVerify: true, // Pinning / channel binding enforced via VerifyPeerCertificate below.
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
 				return ErrMissingPeerCert
 			}
 			got := sha256.Sum256(rawCerts[0])
-			if subtle.ConstantTimeCompare(got[:], expectedFingerprint[:]) != 1 {
+			if requirePin && subtle.ConstantTimeCompare(got[:], expectedFingerprint[:]) != 1 {
 				return ErrFingerprintMismatch
 			}
+			peerFP = got
 			return nil
 		},
 	}
@@ -115,17 +125,17 @@ func DialQUICPinned(ctx context.Context, addr string, expectedFingerprint [sha25
 
 	qConn, err := quic.DialAddr(dialCtx, addr, tlsCfg, quicCfg)
 	if err != nil {
-		return nil, err
+		return nil, peerFP, err
 	}
 	stream, err := qConn.OpenStreamSync(dialCtx)
 	if err != nil {
 		_ = qConn.CloseWithError(0, "stream open failed")
-		return nil, fmt.Errorf("transport: open QUIC stream: %w", err)
+		return nil, peerFP, fmt.Errorf("transport: open QUIC stream: %w", err)
 	}
 	return &quicConn{
 		qConn:  qConn,
 		stream: stream,
-	}, nil
+	}, peerFP, nil
 }
 
 // quicConn adapts a quic.Connection + single bidirectional quic.Stream to transport.Conn.

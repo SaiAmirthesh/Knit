@@ -640,10 +640,11 @@ func StartHost(bindAddr, advertiseHost string, cfg Config) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	token, err := auth.GenerateToken()
+	code, err := auth.GenerateShortCode()
 	if err != nil {
 		return nil, err
 	}
+	token := auth.DeriveTokenFromCode(code)
 
 	ln, err := transport.ListenQUIC(bindAddr, cert)
 	if err != nil {
@@ -668,6 +669,7 @@ func StartHost(bindAddr, advertiseHost string, cfg Config) (*Host, error) {
 	inv := auth.Invite{
 		Host:        advertiseHost,
 		Port:        port,
+		Code:        code,
 		Token:       token,
 		Fingerprint: cert.Fingerprint,
 	}
@@ -956,7 +958,7 @@ func (h *Host) handleInbound(conn transport.Conn) {
 		return
 	}
 
-	if !auth.VerifyAuthMAC(tokenCopy, nonce, authPayload.MAC) {
+	if !auth.VerifyBoundAuthMAC(tokenCopy, nonce, h.listener.Fingerprint(), authPayload.MAC) {
 		remaining, justLocked := h.limiter.RecordFailure()
 		code := protocol.ErrCodeInvalidAuth
 		msg := fmt.Sprintf("invalid credentials (%d attempts remaining)", remaining)
@@ -1047,12 +1049,12 @@ func (h *Host) handleInbound(conn transport.Conn) {
 	})
 }
 
-// Join connects a Client to a Host using an Invite code, verifies the pinned TLS 1.3 cert
-// fingerprint, authenticates with HMAC-SHA256(token, server_nonce), and starts the session.
+// Join connects a Client to a Host using an Invite code, optionally verifies a pinned
+// TLS 1.3 cert fingerprint, authenticates with a cert-bound HMAC-SHA256 proof, and starts the session.
 func Join(ctx context.Context, inv auth.Invite, cfg Config) (*PeerSession, error) {
 	cfg = cfg.withDefaults()
 
-	conn, err := transport.DialQUICPinned(ctx, inv.Addr(), inv.Fingerprint)
+	conn, peerFP, err := transport.DialQUICWithCert(ctx, inv.Addr(), inv.Fingerprint, inv.HasPin())
 	if err != nil {
 		return nil, err
 	}
@@ -1093,8 +1095,8 @@ func Join(ctx context.Context, inv auth.Invite, cfg Config) (*PeerSession, error
 		return nil, fmt.Errorf("session: invalid server nonce length %d", len(ack.ServerNonce))
 	}
 
-	// 3. Send AUTH with HMAC-SHA256(token, server_nonce) — raw token never sent.
-	mac := auth.ComputeAuthMAC(inv.Token, ack.ServerNonce)
+	// 3. Send AUTH with cert-bound HMAC-SHA256(token, server_nonce || cert_fp) — raw token/code never sent.
+	mac := auth.ComputeBoundAuthMAC(inv.Token, ack.ServerNonce, peerFP)
 	authFrame, err := protocol.NewJSONFrame(protocol.MsgAuth, protocol.AuthPayload{
 		MAC:      mac,
 		PeerName: cfg.PeerName,
