@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { Mark } from "@/shared/Brand";
 
 export function Hero() {
   return (
@@ -35,77 +34,18 @@ export function Hero() {
       </div>
 
       <div
-        className="knit-radar-bg relative grid min-h-[340px] place-items-center overflow-hidden border-t border-[var(--line)] p-6 md:border-t-0 md:border-l"
+        className="relative min-h-[340px] overflow-hidden border-t border-[var(--line)] bg-[#070807] md:border-t-0 md:border-l"
         aria-hidden="true"
       >
-        <svg viewBox="-250 -230 500 460" className="w-full max-w-[430px]">
-          <defs>
-            <linearGradient id="knit-beam" x2="0" y2="1">
-              <stop stopColor="white" stopOpacity="0.62" />
-              <stop offset="1" stopColor="white" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          <g fill="none" stroke="#edffce" strokeOpacity="0.45" strokeWidth="0.9">
-            <path d="M-228 0H228M0-222V222" />
-            <circle r="76" />
-            <circle r="132" />
-            <circle r="188" />
-            <circle r="142" strokeDasharray="9 7" />
-            {Array.from({ length: 120 }, (_, i) => (
-              <path
-                key={i}
-                transform={`rotate(${i * 3})`}
-                d={i % 5 ? "M0 193v4" : "M0 193v10"}
-              />
-            ))}
-            <path d="M0 0L133 -133A188 188 0 0 1 188 0" fill="url(#knit-beam)" stroke="none" />
-            <path d="M0 0L133 -133" />
-          </g>
-          {[
-            [0, 50],
-            [0, -50],
-            [50, 0],
-            [-50, 0],
-          ].map(([x, y]) => (
-            <rect
-              key={`${x},${y}`}
-              x={x - 3}
-              y={y - 3}
-              width="6"
-              height="6"
-              fill="white"
-              stroke="#113a19"
-            />
-          ))}
-          {(
-            [
-              [-118, -82, "FILES"],
-              [106, -64, "PHOTOS"],
-              [-58, 120, "TEXT"],
-            ] as const
-          ).map(([x, y, label]) => (
-            <g key={label} transform={`translate(${x} ${y})`}>
-              <rect width="6" height="6" fill="#23f670" />
-              <rect x="-32" y="-32" width="70" height="22" fill="#071d10aa" stroke="#ffffff66" />
-              <text
-                x="3"
-                y="-17"
-                textAnchor="middle"
-                fill="white"
-                fontSize="11"
-                fontFamily="monospace"
-              >
-                {label}
-              </text>
-            </g>
-          ))}
-        </svg>
-
-        <div className="absolute grid h-[76px] w-[76px] place-items-center bg-[#081409] shadow-[0_0_40px_rgba(148,255,116,0.45)] knit-grid-bg">
-          <div className="grid h-12 w-12 place-items-center bg-gradient-to-br from-[#edffae] to-[#23f670] p-2 text-black shadow-[0_0_18px_#a5ff74]">
-            <Mark className="h-full w-full" />
-          </div>
-        </div>
+        <video
+          src="/0_Earth_Global_1280x720.mp4"
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="auto"
+          className="absolute inset-0 h-full w-full object-cover"
+        />
       </div>
     </section>
   );

@@ -226,11 +226,10 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
             {!manualMode ? (
               <label className="block text-xs uppercase tracking-wide text-[#9da49d]">
                 Invite code
-                <textarea
-                  rows={4}
+                <input
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value)}
-                  placeholder="knit://192.168.1.42:9443#..."
+                  placeholder="knit://192.168.1.42:9443#aB3!x9Q"
                   className="mt-1.5 w-full border border-[#2f342f] bg-[#101210] px-3.5 py-2.5 font-mono text-xs normal-case text-white outline-none transition placeholder:text-[#5b625b] focus:border-[#23f670]"
                 />
               </label>
