@@ -198,7 +198,7 @@ func runWeb(args []string) error {
 	dest, _ := storage.DefaultDestDir()
 	fmt.Printf("Knit local web bridge listening on http://%s\n", *listen)
 	fmt.Printf("Downloads are always saved to: %s\n", dest)
-	fmt.Println("Start the Next.js UI with: cd web && bun run dev")
+	fmt.Println("Start the Next.js UI with: cd webui && bun run dev")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

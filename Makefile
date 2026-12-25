@@ -1,7 +1,7 @@
 .PHONY: help setup setup-backend setup-frontend dev-backend dev-frontend run-host build build-backend build-frontend test vet fmt fmt-check typecheck cross-build check check-backend check-frontend clean
 
 CORE_DIR := core
-WEB_DIR := web
+WEB_DIR := webui
 BIN_DIR := $(CORE_DIR)/bin
 BIN_PATH := $(BIN_DIR)/knit
 
@@ -17,7 +17,7 @@ setup: setup-backend setup-frontend ## Set up both Go backend and Next.js fronte
 setup-backend: ## Prepare Go backend (core/)
 	cd $(CORE_DIR) && go mod download && go vet ./...
 
-setup-frontend: ## Install Next.js frontend dependencies with Bun (web/)
+setup-frontend: ## Install Next.js frontend dependencies with Bun (webui/)
 	cd $(WEB_DIR) && bun install
 
 dev-backend: ## Run local Go HTTP+SSE bridge (default 127.0.0.1:8787)
@@ -60,7 +60,7 @@ cross-build: ## Cross-compile Go core for Linux, macOS, and Windows (no CGo)
 	cd $(CORE_DIR) && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...
 	cd $(CORE_DIR) && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 
-typecheck: ## Run TypeScript typecheck on web/
+typecheck: ## Run TypeScript typecheck on webui/
 	cd $(WEB_DIR) && bunx tsc --noEmit
 
 check-backend: fmt-check vet test build-backend cross-build ## Run all backend CI checks
@@ -69,5 +69,5 @@ check-frontend: typecheck build-frontend ## Run all frontend CI checks (uses ins
 
 check: check-backend check-frontend ## Run full CI pipeline checks locally before pushing
 
-clean: ## Remove build artifacts (core/bin and web/.next)
+clean: ## Remove build artifacts (core/bin and webui/.next)
 	rm -rf $(BIN_DIR) $(WEB_DIR)/.next $(WEB_DIR)/out

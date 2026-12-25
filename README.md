@@ -14,7 +14,7 @@ Knit connects **exactly two devices** directly using a one-time invite code, wit
 - **Safe staging & rollback** — incoming data writes to `Downloads/Knit/.knit/` and moves atomically into `Downloads/Knit/` only after verification. Aborting/rolling back deletes temporary files cleanly.
 - **Turn-taking role swap** — send voluntarily (`Let Them Send` / `/handoff`) or ask for a turn (`Ask to Send` / `/request-send`) over the same live connection.
 - **Quick text alongside files** — control and text frames interleave between file chunks so large uploads never stall messages or aborts.
-- **Go core + Next.js / Bun UI** — Go 1.22 backend (`core/`, using `quic-go` for QUIC transport) paired with a local Next.js + Tailwind v4 frontend (`web/`).
+- **Go core + Next.js / Bun UI** — Go 1.22 backend (`core/`, using `quic-go` for QUIC transport) paired with a local Next.js + Tailwind v4 frontend (`webui/`).
 
 ---
 
@@ -23,7 +23,7 @@ Knit connects **exactly two devices** directly using a one-time invite code, wit
 ```text
 Knit/
 ├── core/               # Go 1.22 engine, CLI (host / join / web), and localhost HTTP+SSE bridge
-├── web/                # Next.js 15 + React 19 + Tailwind v4 UI (managed with Bun)
+├── webui/              # Next.js 16 + React 19 + Tailwind v4 UI (managed with Bun)
 ├── mobile/             # Reserved for future mobile client
 ├── docs/               # PRD.md, SRS.md, ARCH.md, PLAN.md, GUIDE.md
 ├── Makefile            # Setup, dev, build, test, and clean shortcuts
@@ -37,7 +37,7 @@ Knit/
 ## Prerequisites
 
 - **Go** `1.22+` (for `core/`)
-- **Bun** `1.x` (for `web/`)
+- **Bun** `1.x` (for `webui/`)
 - **make** (optional, for shortcut commands below)
 
 ---
@@ -57,7 +57,7 @@ make setup
 cd core && go mod download && go vet ./...
 
 # Frontend (Next.js + Bun)
-cd web && bun install
+cd webui && bun install
 ```
 
 ---
@@ -75,12 +75,12 @@ make dev-backend
 
 # Terminal 2 — Next.js UI via Bun (http://localhost:3000)
 make dev-frontend
-# or: cd web && bun run dev
+# or: cd webui && bun run dev
 ```
 
 Open **http://localhost:3000**, click **Start Sharing**, then either **Start a session** (Host) or **Join a session** (Client).
 
-> **Testing two peers on the same machine:** run a second bridge on another port (`cd core && go run ./cmd/Knit web --listen 127.0.0.1:8788`) and a second UI pointing at it (`cd web && NEXT_PUBLIC_BRIDGE_URL=http://127.0.0.1:8788 bun run dev -- --port 3001`), or pair the browser with the CLI below.
+> **Testing two peers on the same machine:** run a second bridge on another port (`cd core && go run ./cmd/Knit web --listen 127.0.0.1:8788`) and a second UI pointing at it (`cd webui && NEXT_PUBLIC_BRIDGE_URL=http://127.0.0.1:8788 bun run dev -- --port 3001`), or pair the browser with the CLI below.
 
 ### Option 2: Terminal CLI
 
@@ -115,9 +115,9 @@ cd core && go run ./cmd/Knit join '<invite-code-printed-by-host>'
 make check         # Run all CI pipeline checks locally (fmt, vet, test, build, cross-compile, typecheck)
 make test          # Run Go tests with race detector
 make vet           # Run go vet on core/
-make typecheck     # Run TypeScript typecheck on web/
+make typecheck     # Run TypeScript typecheck on webui/
 make build         # Build core binary (core/bin/knit) and Next.js production bundle
-make clean         # Remove build artifacts (core/bin, web/.next)
+make clean         # Remove build artifacts (core/bin, webui/.next)
 ```
 
 ---
