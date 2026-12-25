@@ -7,7 +7,11 @@ export const metadata: Metadata = {
     "Send files, images, and quick text directly between two devices with no cloud server and no account needed.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
   return (
     <html lang="en">
       <body className="antialiased">
