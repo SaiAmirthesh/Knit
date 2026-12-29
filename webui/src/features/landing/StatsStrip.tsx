@@ -1,8 +1,8 @@
 const STATS = [
-  { value: "2", label: "Devices max per session" },
-  { value: "0", label: "Cloud servers storing files" },
-  { value: "100%", label: "Private end-to-end link" },
-  { value: "AUTO", label: "Resume if connection drops" },
+  { value: "2", label: "Devices per room" },
+  { value: "0", label: "Files stored online" },
+  { value: "100%", label: "Private link" },
+  { value: "1-TAP", label: "QR code pairing" },
 ];
 
 export function StatsStrip() {
@@ -16,8 +16,8 @@ export function StatsStrip() {
           simple by default.
         </h2>
         <p className="mt-3 max-w-sm text-sm leading-relaxed text-[#9da49d]">
-          Nothing is uploaded to a third-party bucket or held in a feed. Your files travel straight
-          from one screen to the other and land cleanly in your Downloads folder.
+          Nothing is uploaded to a feed or saved in the cloud. Your files go straight from one
+          screen to the other.
         </p>
       </div>
 

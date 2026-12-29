@@ -1,41 +1,120 @@
+"use client";
+
+import { useState } from "react";
+
 const STEPS = [
   {
     id: "01",
-    title: "Start a session",
-    detail: "Open Knit on your first device and create a private code.",
+    label: "Start a session",
+    title: "Open Knit on your first device",
+    detail:
+      "Go to the Connect page and click Create Code. You instantly get a private, one-time code and a QR code to share.",
+    hint: "No downloads, accounts, or setup required.",
+    previewTitle: "Room Created · Waiting for Peer",
+    previewBody: "One-time code ready · 2 devices max",
   },
   {
     id: "02",
-    title: "Scan or enter",
-    detail: "Enter the code or scan the QR on the second device.",
+    label: "Share the code",
+    title: "Scan or enter on device two",
+    detail:
+      "Scan the QR code with your phone camera, or enter the code on the second device. Both screens pair right away.",
+    hint: "Too many wrong guesses lock the room automatically.",
+    previewTitle: "Paired Privately",
+    previewBody: "Device 1: Sender  ⇄  Device 2: Receiver",
   },
   {
     id: "03",
-    title: "Share anything",
-    detail: "Send photos, files, and quick notes directly between both screens.",
+    label: "Send anything",
+    title: "Drop files, photos, or notes",
+    detail:
+      "Pick a file or send a message. The other device can approve before saving, and images show a quick preview right away.",
+    hint: "Tap Save / Download on any received file.",
+    previewTitle: "Transferring · 64% Complete",
+    previewBody: "Private link · Live progress on both screens",
+  },
+  {
+    id: "04",
+    label: "Swap anytime",
+    title: "Take turns without reconnecting",
+    detail:
+      "Want the other person to send something back? Click Let Them Send — or Ask to Send while receiving. Stay in the same room.",
+    hint: "Cancel anytime to stop a transfer immediately.",
+    previewTitle: "Turn Handed Over",
+    previewBody: "Device 1: Receiver  ⇄  Device 2: Sender",
   },
 ];
 
 export function HowToUse() {
+  const [active, setActive] = useState(0);
+  const current = STEPS[active];
+
   return (
-    <section id="how" className="border-b border-[var(--line)] px-6 py-20 sm:px-12 sm:py-28">
-      <div className="max-w-xl">
-        <p className="knit-eyebrow">[ How it works ]</p>
-        <h2 className="mt-4 text-3xl font-medium uppercase tracking-tight text-white sm:text-4xl">
-          Three steps. Zero setup.
-        </h2>
+    <section id="how" className="knit-crosshair border-b border-[var(--line)]">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--line)] px-6 py-12 sm:px-12">
+        <div>
+          <p className="knit-eyebrow">[ How to use Knit ]</p>
+          <h2 className="mt-3 text-3xl font-medium uppercase tracking-tight text-white sm:text-4xl">
+            From invite code
+            <br />
+            to saved file.
+          </h2>
+        </div>
+        <p className="max-w-sm text-sm text-[#9da49d]">
+          No setup wizards, no cloud drives, no folders to configure. Four simple steps from start
+          to finish.
+        </p>
       </div>
 
-      <div className="mt-14 grid gap-8 md:grid-cols-3">
-        {STEPS.map((step) => (
-          <div key={step.id} className="border border-[var(--line)] bg-[#0c0e0c] p-8">
-            <span className="font-mono text-xs text-[#23f670]">{step.id}</span>
-            <h3 className="mt-5 text-lg font-medium uppercase tracking-tight text-white">
-              {step.title}
+      <div className="grid md:grid-cols-12">
+        <div className="border-b border-[var(--line)] md:col-span-5 md:border-r md:border-b-0">
+          {STEPS.map((step, idx) => {
+            const selected = idx === active;
+            return (
+              <button
+                key={step.id}
+                type="button"
+                onClick={() => setActive(idx)}
+                className={`flex w-full items-center justify-between border-b border-[var(--line)] px-6 py-5 text-left transition last:border-b-0 sm:px-8 ${
+                  selected
+                    ? "bg-[#23f670]/12 text-white shadow-[inset_3px_0_0_#23f670]"
+                    : "text-[#8e958e] hover:bg-white/[0.03] hover:text-white"
+                }`}
+              >
+                <span className="flex items-center gap-4">
+                  <span className="font-mono text-xs text-[#23f670]">{step.id}</span>
+                  <span className="text-sm font-medium uppercase tracking-wide">{step.label}</span>
+                </span>
+                <span className="font-mono text-xs">{selected ? "→" : "+"}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="knit-glow-card flex flex-col justify-between p-8 sm:p-12 md:col-span-7">
+          <div>
+            <p className="knit-eyebrow">[ Step {current.id} / 04 ]</p>
+            <h3 className="mt-4 text-2xl font-medium uppercase tracking-tight text-white sm:text-3xl">
+              {current.title}
             </h3>
-            <p className="mt-3 text-sm leading-relaxed text-[#9da49d]">{step.detail}</p>
+            <p className="mt-3 max-w-lg text-sm leading-relaxed text-[#b2b8b2]">
+              {current.detail}
+            </p>
           </div>
-        ))}
+
+          <div className="mt-8 border border-[#23f670]/35 bg-black/55 p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[11px] uppercase tracking-wider text-[#23f670]">
+                {current.previewTitle}
+              </span>
+              <span className="h-2 w-2 rounded-full bg-[#23f670]" />
+            </div>
+            <p className="mt-2 text-sm text-white">{current.previewBody}</p>
+            <p className="mt-3 border-t border-white/10 pt-3 font-mono text-[11px] text-[#9da49d]">
+              {current.hint}
+            </p>
+          </div>
+        </div>
       </div>
     </section>
   );

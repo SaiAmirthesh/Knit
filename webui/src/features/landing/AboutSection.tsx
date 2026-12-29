@@ -11,9 +11,8 @@ export function AboutSection() {
           create an account, or hit a sudden file-size cap just to send something to one person.
         </p>
         <p className="mt-3 text-sm leading-relaxed text-[#a6aca6]">
-          Knit was built around a simpler idea: connect two devices directly, keep it locked with a
-          one-time code, let you switch turns whenever you want, and always leave your folders tidy
-          even if a transfer gets interrupted.
+          Knit keeps it simple: connect two devices with a one-time code, send files or notes
+          directly, and swap turns whenever you want.
         </p>
       </div>
 
@@ -24,7 +23,7 @@ export function AboutSection() {
             <li>• Sends files, photos &amp; quick text directly</li>
             <li>• Keeps every session locked to 2 devices</li>
             <li>• Lets you approve before saving anything</li>
-            <li>• Resumes interrupted transfers safely</li>
+            <li>• Previews photos right before you save</li>
           </ul>
         </div>
         <div className="border-b border-[var(--line)] p-7">
@@ -33,17 +32,16 @@ export function AboutSection() {
             <li>× No user accounts or passwords to remember</li>
             <li>× No cloud uploads or storage limits</li>
             <li>× No ads, tracking, or message history in the cloud</li>
-            <li>× No messy half-downloaded files left around</li>
+            <li>× No messy apps or installs needed</li>
           </ul>
         </div>
         <div className="knit-grid-bg p-7 sm:col-span-2">
           <p className="font-mono text-[11px] uppercase tracking-wider text-[#9da49d]">
-            Good to know for version 1
+            Works everywhere you have a browser
           </p>
           <p className="mt-2 text-sm leading-relaxed text-[#c6ccc6]">
-            Knit works directly device-to-device on the same Wi-Fi, home network, IPv6, VPN
-            (like Tailscale), or a forwarded port. Automatic connections across restricted mobile
-            networks are planned for upcoming updates.
+            Open Knit on your phone, tablet, or laptop — on Wi-Fi, hotspot, or mobile data — and
+            start sharing in seconds.
           </p>
         </div>
       </div>
