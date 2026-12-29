@@ -1,270 +1,217 @@
-# Knit — Complete Technical Guide (Current Working State)
+# Knit — Architecture & Working Guide
 
-This guide explains **exactly what is built and working in Knit right now**, written clearly from top to bottom: architecture, protocols, exact byte layouts, message flows, on-disk storage, CI/CD, and **what to improve next with the exact effect of each upgrade**.
-
----
-
-## 1. What Is Working Today
-
-Knit is a **1-to-1 encrypted peer-to-peer sharing app** for files, photos, and text—no cloud server, no user accounts, and no upload limits.
-
-| Feature | Status | Notes |
-| --- | --- | --- |
-| **QUIC Transport (UDP + TLS 1.3)** | Working | `github.com/quic-go/quic-go v0.48.2`, ALPN `knit-quic/1`, Go 1.22.2 |
-| **One-Time Invite Code & Cert Pinning** | Working | `knit://<host>:<port>#<token>.<cert_sha256>` (base32), mandatory SHA-256 cert pin |
-| **HMAC-SHA256 Auth & Lockout** | Working | 32-byte fresh server nonce, constant-time verify, 5-attempt lockout zeros token & closes listener |
-| **Strict 2-Device Limit** | Working | 3rd device immediately receives `ERROR(BUSY)` and closes |
-| **Logical Role Swap (Turn-Taking)** | Working | Voluntary handoff (`/handoff`) + request/accept/deny (`/request-send`), no reconnect needed |
-| **Chunked Files & Images (1 MiB)** | Working | Raw binary chunks (0% encoding bloat), IEEE CRC32 per chunk, full-file SHA-256 on commit |
-| **Pause, Resume & Rollback** | Working | Deterministic `transfer_id` resumes automatically; rollback deletes `.knitpart` and `.knitmeta` |
-| **Fixed Download Location** | Working | Always saves to `~/Downloads/Knit` (`%USERPROFILE%\Downloads\Knit` on Windows) |
-| **Text Alongside Files** | Working | `ctrlCh` drains before `dataCh`, so text/ping/abort interleave between 1 MiB chunks |
-| **Local Web Bridge + Next.js / Bun UI** | Working | Loopback `127.0.0.1:8787` HTTP + SSE bridge + feature-based dark/green UI |
-| **CI/CD Pipeline + `make check`** | Working | GitHub Actions (`backend`, `frontend`, tag-triggered cross-platform releases) + local parity |
+This guide explains how **Knit** works today in plain, easy-to-follow terms: how two browsers find each other, how files and messages travel securely, what each file in the repository does, and how to run or deploy it.
 
 ---
 
-## 2. Repository Map
+## 1. The Big Picture
+
+Knit is a **100% browser-only** private 1-to-1 sharing app. Users never download or install anything — they just open the website on any phone or laptop.
+
+There are only **two moving parts**:
+
+| Part | Technology | Hosted On | Job |
+| --- | --- | --- | --- |
+| **Frontend (`webui/`)** | Next.js 16, React 19, Tailwind v4 | **Vercel** | Shows the UI, handles WebRTC, encryption, chunking, previews, and downloads |
+| **Signaling Server (`core/`)** | Pure Go stdlib (0 external deps) | **Render** (Docker) | Creates 7-character room codes, pairs exactly 2 browsers, generates QR SVGs, and forwards encrypted fallback bytes when needed |
+
+```mermaid
+flowchart LR
+    A["Device A Browser<br/>(Phone or Laptop)"]
+    B["Device B Browser<br/>(Phone or Laptop)"]
+    V["Vercel<br/>(Static Next.js UI)"]
+    S["Render<br/>(Go WebSocket Server)"]
+
+    V -. "Loads web app" .-> A
+    V -. "Loads web app" .-> B
+    A -- "1. Signaling (WSS)" --> S
+    B -- "1. Signaling (WSS)" --> S
+    A <-- "2. Direct Encrypted P2P<br/>(WebRTC DataChannel)" --> B
+    A -. "2b. Fallback: E2E Encrypted<br/>Relay (AES-256-GCM)" .-> S
+    S -. "Opaque ciphertext only" .-> B
+```
+
+> **Key idea:** The Go server is a **matchmaker**, not a storage server. There is **no database**, **no login**, and **no file saved on disk**.
+
+---
+
+## 2. How Two Devices Connect (Step by Step)
+
+```mermaid
+sequenceDiagram
+    participant Host as Device A (Start Session)
+    participant Sig as Go Server (/ws)
+    participant Guest as Device B (Join Session)
+
+    Host->>Sig: {"type": "create", "name": "Laptop"}
+    Sig-->>Host: {"type": "created", "code": "aB3!x9Q"}
+    Note over Host: Displays 7-char code + QR link (/connect#aB3!x9Q)
+
+    Guest->>Sig: {"type": "join", "code": "aB3!x9Q", "name": "Phone"}
+    Sig-->>Host: {"type": "peer_joined", "initiator": true, "peer_name": "Phone"}
+    Sig-->>Guest: {"type": "peer_joined", "initiator": false, "peer_name": "Laptop"}
+    Note over Sig: Room is now locked (2 devices max)
+
+    Host->>Guest: Exchange WebRTC SDP/ICE + ECDH public key (via Sig)
+    Guest-->>Host: SDP answer + ICE + ECDH public key (via Sig)
+
+    alt Direct P2P succeeds (most networks)
+        Host<<->>Guest: Files & text flow directly via WebRTC DataChannel
+    else Direct P2P blocked (strict 5G / firewall, after 7s)
+        Host<<->>Guest: E2E-encrypted chunks (AES-256-GCM) relayed in memory via Sig
+    end
+```
+
+### What happens on the server during pairing
+1. **Room creation:** The server generates a random **7-character printable ASCII code** (`crypto/rand`, case-sensitive, ~45.9 bits of entropy) and keeps the room in memory.
+2. **QR code auto-join:** The host's screen shows a QR code encoding `https://<site>/connect#<code>`. Because the code lives in the URL `#fragment`, phones auto-fill and auto-join immediately without sending the code in HTTP page logs.
+3. **2-device limit:** Once the second device joins, any 3rd device gets `ROOM_FULL` immediately.
+4. **Lockout & expiration:**
+   - **5 wrong guesses** from an IP lock that IP out for 10 minutes (`LOCKED`).
+   - Unpaired rooms expire automatically after `ROOM_TTL` (default `15m`).
+
+---
+
+## 3. How Files, Photos, and Messages Travel
+
+### Two transport modes
+When two devices pair, Knit tries direct P2P first and automatically falls back if a network blocks it:
+
+| Mode | Badge | How it works | What the server sees |
+| --- | --- | --- | --- |
+| **WebRTC DataChannel** | `Direct` | Encrypted peer-to-peer link (DTLS/SCTP) directly between both browsers | **Nothing** — bytes never touch the server |
+| **WebSocket Relay Fallback** | `Encrypted` | Activates after 7s if direct P2P fails (e.g., strict 5G/corporate NAT). Each chunk is encrypted in the browser with **ECDH P-256 → HKDF-SHA256 → AES-256-GCM** using a fresh 12-byte random IV | **Only random encrypted bytes** — server never has the key |
+
+### Chunked file transfer (64 KiB chunks)
+1. **Sender** picks or drops a file and sends a `file_offer` (name, MIME type, size, chunk count).
+2. **Receiver** clicks **Accept** (or accepts automatically if **Auto-accept incoming files** is checked).
+3. **Sender** slices the file into **64 KiB** binary chunks (`[4-byte chunk index][chunk bytes]`) and sends them with DataChannel backpressure (`bufferedAmountLowThreshold`) so large files don't overload phone memory.
+4. **Receiver** tracks live progress (chunks, %, speed) and, once complete, builds a local `Blob` URL:
+   - Photos show an **inline preview** right away.
+   - Every received file gets a **Save / Download** button.
+5. **Pause / Cancel:** Stops streaming and clears in-flight state cleanly.
+
+### Two-way turn-taking (Roles)
+Only one device is `SENDER` at a time to keep transfers tidy:
+- The host starts as `SENDER`; the joiner starts as `RECEIVER`.
+- `SENDER` can click **Let Them Send ⇄** to hand over sending anytime.
+- `RECEIVER` can click **Ask to Send ⇄** (with an optional short note) to request a turn.
+- Swapping turns happens over the **same live connection** — no reconnecting needed.
+
+### Quick text messages
+- Text messages travel over the same live channel as JSON control frames, with delivery acknowledgements (`✓ Received`).
+- Messages arrive instantly alongside file transfers.
+
+---
+
+## 4. Online / Offline Status Check
+
+The status badge in the `/connect` header (`Checking` / `Online` / `Offline`) checks reachability using a **lightweight WebSocket probe** (`wss://.../ws`) instead of calling `fetch("/health")`:
+
+- Tests the **exact transport** Knit uses for pairing.
+- Opens, marks **Online**, and closes cleanly without creating a room.
+- Works even in **Brave Browser** or with strict adblockers/privacy extensions that block cross-origin `fetch("/health")` requests.
+- Retries every **6s** while offline (handy when Render's free tier is waking up from sleep) and every **60s** while online.
+- **Create Code** and **Join Session** are never locked out by the indicator.
+
+---
+
+## 5. Repository Layout
 
 ```text
 Knit/
-├── core/
-│   ├── cmd/Knit/main.go               # CLI entrypoint: host, join, web + interactive REPL
-│   └── internal/
-│       ├── protocol/                  # 8B frame header, 32B CHUNK_DATA header, JSON msgs, UUID helpers
-│       ├── auth/                      # Invite URI, 128b token, 32B nonce, HMAC-SHA256, 5-fail limiter
-│       ├── transport/                 # Ephemeral P-256 cert, QUIC listener/dialer, Conn adapter, LAN IP detect
-│       ├── role/                      # SENDER / RECEIVER + swap state machine (prevents split-brain)
-│       ├── storage/                   # Downloads/Knit, sanitize, collision rename, Statfs, bitmap, .knitpart/.knitmeta
-│       ├── transfer/                  # Streaming SHA-256, MIME sniff, deterministic transfer_id, ReadAt slicer
-│       ├── session/                   # Handshake, 2-device lock, lockout, priority writer, keepalive, transfers
-│       └── bridge/                    # Loopback-only HTTP + SSE bridge for web/ (non-nil JSON slices)
-├── web/
+├── core/                           # Pure Go stdlib signaling & E2E relay server
+│   ├── cmd/server/main.go          # Reads env vars, mounts server, handles graceful shutdown
+│   ├── internal/
+│   │   ├── auth/                   # 7-char code generation & validation
+│   │   ├── qr/                     # Self-contained SVG QR generator (Versions 1–6, EC-L)
+│   │   └── signal/
+│   │       ├── ws.go               # Minimal RFC 6455 WebSocket server
+│   │       └── server.go           # Room matchmaking, lockout, TTL reaper, CORS, relay
+│   ├── Dockerfile                  # Tiny multi-stage Alpine container image
+│   └── go.mod                      # Zero external dependencies
+├── webui/                          # Next.js 16 + React 19 + Tailwind v4 frontend
+│   ├── public/
+│   │   └── 0_Earth_Global_1280x720.mp4  # Looping hero background video
 │   └── src/
-│       ├── app/                       # / (landing page) and /connect (live workspace)
-│       ├── shared/                    # Brand SVG mark + format helpers
-│       └── features/                  # landing, session, pairing, workspace, activity
-├── docs/                              # PRD.md, SRS.md, ARCH.md, PLAN.md, GUIDE.md
-├── .github/workflows/ci.yml           # Backend CI, Frontend CI, tag-triggered Release CD
-├── Makefile                           # setup, dev-*, build, test, check, clean
-├── README.md                          # Quick-start instructions
-└── LICENSE                            # MIT License
+│       ├── app/
+│       │   ├── layout.tsx          # Top strip, metadata (title: "Knit"), shell
+│       │   ├── globals.css         # Theme tokens and utility styles
+│       │   ├── icon.svg            # Knit "K" favicon
+│       │   ├── page.tsx            # Landing page
+│       │   └── connect/page.tsx    # App page (status badge, Pairing / Workspace, Log)
+│       ├── features/
+│       │   ├── landing/            # Hero, StatsStrip, Features, HowToUse, About, FAQ, Footer
+│       │   ├── rtc/                # Browser WebRTC + E2E relay engine
+│       │   │   ├── signal.ts       # Signal URL parsing, ICE fetch, QR URL builder
+│       │   │   ├── crypto.ts       # WebCrypto ECDH P-256 + HKDF + AES-256-GCM
+│       │   │   ├── types.ts        # Shared UI snapshot & transfer types
+│       │   │   └── useWebRTCSession.ts  # Full session hook + WS reachability probe
+│       │   ├── pairing/Pairing.tsx # Start/Join slider card + waiting code & QR card
+│       │   ├── workspace/          # RoleBar, TransferPanel, MessagePanel
+│       │   └── activity/Activity.tsx  # Collapsible event log
+│       └── shared/                 # Brand logo & byte/speed/time formatters
+├── render.yaml                     # Render Blueprint for core/
+├── Makefile                        # Local dev, build, and check shortcuts
+└── .github/workflows/ci.yml        # Automated Go & frontend CI checks
 ```
 
 ---
 
-## 3. High-Level Architecture
+## 6. Server Endpoints (`core/`)
 
-```mermaid
-flowchart TB
-    subgraph Browser["Browser (localhost:3000)"]
-        UI["Next.js 15 + React 19 UI (Bun)"]
-    end
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/health` | `GET` | Returns `{"status":"ok","rooms":N,"relay":true}` (used by Render health checks) |
+| `/ice` | `GET` | Returns STUN (and optional TURN) servers for WebRTC |
+| `/qr?text=...` | `GET` | Returns a crisp `image/svg+xml` QR code (1–134 bytes) |
+| `/ws` | `GET` (WebSocket) | Signaling JSON messages + optional opaque binary relay chunks |
 
-    subgraph Local["Same Computer (Loopback Only)"]
-        BRIDGE["Go HTTP + SSE Bridge (127.0.0.1:8787)"]
-        CLI["Terminal CLI (knit host / knit join)"]
-    end
-
-    subgraph Core["Knit Core Engine (core/internal/)"]
-        SESS["session (PeerSession + Host)"]
-        ROLE["role (State Machine)"]
-        XFER["transfer (PrepareFile + ReadChunk)"]
-        STOR["storage (.knitpart + .knitmeta + Bitmap)"]
-        AUTH["auth (Invite + HMAC + Limiter)"]
-        PROTO["protocol (8B Frame + 32B Chunk Codec)"]
-        QUIC["transport (QUIC: UDP + TLS 1.3)"]
-    end
-
-    UI -- "REST POST /api/* & SSE GET /api/events" --> BRIDGE
-    BRIDGE --> SESS
-    CLI --> SESS
-    SESS --> ROLE
-    SESS --> XFER
-    SESS --> STOR
-    SESS --> AUTH
-    SESS --> PROTO
-    PROTO --> QUIC
-    QUIC <== "Encrypted QUIC over UDP (port 9443, max 2 devices)" ==> PEER["Remote Knit Peer"]
-```
-
-**Why this separation matters:** CLI and Web UI are both thin shells over `core/internal/session`. Swapping or upgrading the network layer only touches `core/internal/transport`.
+### WebSocket JSON messages
+- **Client → Server:** `create`, `join`, `signal`, `relay_meta`, `leave`
+- **Server → Client:** `created`, `peer_joined`, `signal`, `relay_meta`, `peer_left`, `left`, `error` (`ROOM_FULL`, `INVALID_CODE`, `LOCKED`, `EXPIRED`)
 
 ---
 
-## 4. Protocol Stack (Bottom to Top)
+## 7. Security & Privacy Model
 
-```text
-+-------------------------------------------------------------------+
-|  Interface: CLI REPL or Next.js UI (via 127.0.0.1 HTTP + SSE)     |
-+-------------------------------------------------------------------+
-|  Knit Session Rules: 2-device lock, role baton, resume, rollback  |
-+-------------------------------------------------------------------+
-|  Knit Framing: 8-byte header + JSON control + raw binary chunks   |
-+-------------------------------------------------------------------+
-|  Auth: HMAC-SHA256(token, 32B server_nonce) + 5-attempt lockout   |
-+-------------------------------------------------------------------+
-|  QUIC (quic-go v0.48.2): TLS 1.3 (ALPN knit-quic/1), cert pin,    |
-|  reliability, congestion/flow control, 15s keepalive, 45s idle    |
-+-------------------------------------------------------------------+
-|  UDP (default port 9443) over direct IPv4 / IPv6                  |
-+-------------------------------------------------------------------+
-```
-
-### Why These Choices (and Why Not Alternatives)
-- **QUIC (UDP + TLS 1.3)** instead of **TFTP / FTP / raw TCP:** TFTP has no encryption, no auth, no congestion control, and tiny 512-byte stop-and-wait blocks. FTP breaks firewalls with extra ports. QUIC gives built-in TLS 1.3, 1-RTT handshakes, modern congestion control, and sets up a clean path to multi-stream transfers and Wi-Fi ↔ 5G migration.
-- **Raw binary chunks** instead of **uuencode / base64:** Encoding adds ~33–37% bloat with **zero** security benefit. Encryption is what keeps bytes private—raw binary inside QUIC's TLS 1.3 AEAD tunnel looks like random ciphertext on the wire.
-- **1 MiB chunk + IEEE CRC32 + full-file SHA-256** instead of **Hamming code / P-384:** Hamming code is for one-way noisy links (radio/DRAM) where retransmission is impossible; QUIC already retransmits lost/corrupted packets. P-384 is an asymmetric elliptic curve for key exchange, not a file checksum.
-- **Deterministic `transfer_id`** (`SHA256("knit-xfer:" + file_sha256 + ":" + size + ":" + name)[:16]`): re-sending the same file after a drop/restart matches the existing `.knitmeta` automatically with **zero** sender-side database.
-- **Logical role swap** instead of **re-binding a new listener:** avoids NAT/firewall failures when the original receiver is on a stricter network.
-- **HTTP + SSE for local Web bridge** instead of **WebSockets:** uses pure Go `net/http`, auto-reconnects via `EventSource`, and pushes full normalized snapshots (no nil-slice `null` bugs in JSON).
-
-> **Current QUIC nuance:** `quicConn` in [quic.go](file:///home/saiamirthesh/dev/go/Knit/core/internal/transport/quic.go) currently runs **one** bidirectional QUIC stream per session behind the existing `transport.Conn` interface. Control/text prioritization is handled in software by `ctrlCh` vs. `dataCh` until multi-stream QUIC is enabled.
+- **Encrypted everywhere:** WebRTC encrypts direct traffic (DTLS 1.3 / SCTP); relay fallback encrypts every message and chunk in the browser using **AES-256-GCM** before sending.
+- **Zero persistence:** No database, no cloud bucket, no transfer history stored on the server.
+- **Constant-time checks & lockout:** Room code matching uses `subtle.ConstantTimeCompare`; 5 failed joins lock an IP out for 10 minutes.
+- **Origin allowlisting:** Set `ALLOWED_ORIGINS` on Render to restrict CORS and WebSocket upgrades to your exact frontend domain(s).
+- **Safe local rendering:** Received files stay in browser memory as `Blob` URLs until downloaded and are freed when the tab closes.
 
 ---
 
-## 5. Exact Wire Formats
+## 8. Configuration & Deployment
 
-### 5.1 Outer Frame Header (8 bytes, big-endian)
-```text
-[1B Version=1] [1B MsgType] [2B Flags=0] [4B PayloadLen] [Payload...]
+### Backend environment variables (Render)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `8080` | HTTP/WebSocket listen port |
+| `ENABLE_RELAY` | `true` | Allow opaque E2E-encrypted WebSocket relay fallback |
+| `ROOM_TTL` | `15m` | How long an unpaired room stays open |
+| `ALLOWED_ORIGINS` | *(allow all)* | Comma-separated exact origins (e.g., `https://tryknit.vercel.app`) |
+| `TURN_URLS` | *(none)* | Optional comma-separated TURN server URLs |
+| `TURN_USERNAME` | *(none)* | Optional TURN username |
+| `TURN_CREDENTIAL` | *(none)* | Optional TURN credential |
+
+### Frontend environment variable (Vercel)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SIGNAL_URL` | `http://127.0.0.1:8080` | Full URL of your Go server (e.g., `https://knit-v54t.onrender.com`). Automatically converted to `wss://` for WebSockets. **Redeploy Vercel after changing.** |
+
+### Running locally
+
+```bash
+# Terminal 1 — Go signaling & relay server
+make dev-backend
+
+# Terminal 2 — Next.js UI
+make dev-frontend
+
+# Run all checks (fmt, vet, race tests, build, tsc, lint)
+make check
 ```
-Payload limits enforced *before* allocating memory (prevents OOM attacks):
-- `CHUNK_DATA` (`0x43`): **16 MiB** max
-- `TEXT_MSG` (`0x30`): **1 MiB + 64 KiB** max
-- All other control frames: **64 KiB** max
-
-### 5.2 Binary `CHUNK_DATA` Payload (32-byte header + raw bytes)
-```text
-[16B TransferID (UUID)] [8B ChunkIndex] [4B ChunkLen] [4B CRC32 IEEE] [Raw Bytes...]
-```
-Total overhead per 1 MiB chunk: `8B + 32B = 40 bytes` (**0.0038%**).
-
-### 5.3 Message Catalog
-| Range | Messages | Channel | Format |
-| --- | --- | --- | --- |
-| `0x01–0x05` | `HELLO`, `HELLO_ACK` (32B nonce), `AUTH` (HMAC), `AUTH_OK`, `AUTH_ERR` | Direct | JSON |
-| `0x10–0x11` | `PING`, `PONG` | `ctrlCh` | JSON |
-| `0x20–0x24` | `ROLE_REQUEST`, `ROLE_ACCEPT`, `ROLE_DENY`, `ROLE_HANDOFF`, `ROLE_ACK` | `ctrlCh` | JSON |
-| `0x30–0x31` | `TEXT_MSG`, `TEXT_ACK` | `ctrlCh` | JSON |
-| `0x40–0x42` | `TRANSFER_INIT`, `TRANSFER_ACCEPT` (resume bitmap), `TRANSFER_REJECT` | `ctrlCh` | JSON |
-| `0x43` | `CHUNK_DATA` | **`dataCh`** | Binary |
-| `0x44` | `CHUNK_ACK` (index + contiguous count) | `ctrlCh` | JSON |
-| `0x45` | `TRANSFER_COMMIT` *(strictly behind final chunk!)* | **`dataCh`** | JSON |
-| `0x46–0x48` | `TRANSFER_DONE`, `TRANSFER_ABORT` (pause/rollback), `TRANSFER_ABORTED` | `ctrlCh` | JSON |
-| `0xFF` | `ERROR` (`BUSY`, `LOCKED`, `ROLE_VIOLATION`, `TRANSFER_BUSY`, `checksum_mismatch`) | `ctrlCh` | JSON |
-
----
-
-## 6. How Packets Flow
-
-### 6.1 Pairing, Lockout & 3rd-Device Rejection
-
-```mermaid
-sequenceDiagram
-    participant C as Client (UDP)
-    participant H as Host (UDP :9443)
-    participant X as 3rd Device
-
-    C->>H: QUIC + TLS 1.3 Handshake (ALPN knit-quic/1, SHA-256 cert pin)
-    C->>H: Open bidi stream + HELLO (v1)
-    Note over H: Lazy AcceptStream wakes up (stalled peers never block Accept)
-    H-->>C: HELLO_ACK (32B random server_nonce)
-    C->>H: AUTH (HMAC-SHA256(token, server_nonce))
-    alt Valid HMAC & slot free
-        H-->>C: AUTH_OK (conn_id, Host=SENDER, Client=RECEIVER)
-    else 5th consecutive wrong attempt
-        H-->>C: AUTH_ERR(LOCKED)
-        Note over H: 150ms stream flush + 200ms UDP socket grace -> zero token & close
-    end
-    X->>H: QUIC connect while already paired
-    H-->>X: ERROR(BUSY) + 150ms flush -> Close
-```
-
-**Why the 150ms / 200ms flush grace?** Unlike TCP (where closing the listener leaves accepted sockets alive), **all QUIC connections share one UDP socket**. Closing the listener immediately would drop `AUTH_ERR(LOCKED)` before the packet left the machine.
-
-### 6.2 Role Swap (Same Live QUIC Connection)
-
-```mermaid
-sequenceDiagram
-    participant S as Current SENDER
-    participant R as Current RECEIVER
-
-    Note over S,R: Voluntary handoff
-    S->>R: ROLE_HANDOFF
-    Note over S: State = HANDOFF_SENT (stops sending)
-    R-->>S: ROLE_ACK (R becomes SENDER)
-    Note over S: S becomes RECEIVER
-
-    Note over S,R: Request from Receiver
-    S->>R: ROLE_REQUEST ("need to send")
-    alt Allowed
-        R-->>S: ROLE_ACCEPT (R immediately drops to RECEIVER)
-        S-->>R: ROLE_ACK (S becomes SENDER)
-    else Denied
-        R-->>S: ROLE_DENY (reason)
-    end
-```
-
-- Simultaneous `ROLE_HANDOFF` + `ROLE_REQUEST` resolves cleanly: the current `SENDER`'s handoff always wins.
-- Role swaps are blocked with `ERROR(TRANSFER_BUSY)` while a file transfer is active.
-
-### 6.3 Chunked Transfer, Resume & Rollback
-
-1. Sender runs `PrepareFile`: streams full-file SHA-256, sniffs MIME type (tags `image` vs `file`), computes `total_chunks`, derives deterministic `transfer_id`.
-2. Sender transmits `TRANSFER_INIT` on `ctrlCh`.
-3. Receiver sanitizes filename (`filepath.Base`, blocks `..` and null bytes), verifies `total_chunks`, checks free disk space (`Statfs`), checks for matching `.knitmeta` (resume), and prompts user (`Accept` / `Decline`).
-4. On `TRANSFER_ACCEPT`, Receiver sends its `received_bitmap_b64`. Sender skips any already-verified chunk index and pushes missing `CHUNK_DATA` frames onto `dataCh`.
-5. For each chunk: Receiver verifies CRC32 → `WriteAt(idx * chunkSize)` into `.knitpart` → atomically flushes `.knitmeta` (`.tmp` + `rename`) **before** sending `CHUNK_ACK` (guarantees ACKed chunks survive crashes).
-6. After the final missing chunk, Sender pushes `TRANSFER_COMMIT` onto **`dataCh`** (strict FIFO—never overtakes the last chunk!).
-7. Receiver verifies full-file SHA-256, picks a collision-safe name (`photo (1).png` if needed), atomically renames `.knitpart` → `Downloads/Knit/<name>`, deletes `.knitmeta`, and sends `TRANSFER_DONE`.
-8. **Pause / disconnect:** flushes `.knitmeta`, keeps `.knitpart` + `.knitmeta` for instant resume. **Abort / rollback:** closes and deletes both files immediately.
-
----
-
-## 7. On-Disk Storage & Web Bridge Safety
-
-```text
-~/Downloads/Knit/                         (Windows: %USERPROFILE%\Downloads\Knit\)
-├── photo.png                             # Verified final file
-├── photo (1).png                         # Auto-renamed on collision
-└── .knit/                                # Same filesystem = instant atomic rename
-    ├── <transfer_id>.knitpart            # Sparse staging file (WriteAt)
-    └── <transfer_id>.knitmeta            # JSON metadata + base64 chunk bitmap
-```
-
-- **Local Web bridge (`127.0.0.1:8787`):** refuses non-loopback binds (`ensureLoopback`), allows only `localhost`/loopback CORS origins, guarantees non-nil JSON arrays (`[]`, never `null`), serves image previews strictly from inside `Downloads/Knit` with `X-Content-Type-Options: nosniff`, and removes temporary upload folders once a transfer completes, rejects, aborts, or disconnects.
-
----
-
-## 8. CI/CD & Quality Checks
-
-- **Local verification:** `make check` runs `gofmt -l`, `go vet`, `go test -race -v ./...` (over real QUIC), `go build`, CGo-free cross-compile (`linux/amd64`, `darwin/arm64`, `windows/amd64`), `bunx tsc --noEmit`, and `bun run build`.
-- **GitHub Actions ([ci.yml](file:///home/saiamirthesh/dev/go/Knit/.github/workflows/ci.yml)):**
-  - `backend` job runs the exact same Go checks with `go.sum` caching.
-  - `frontend` job runs `bun install --frozen-lockfile`, `tsc --noEmit`, and `bun run build`.
-  - `release-build` + `release` CD jobs trigger on `v*` tags to build stripped binaries with `.sha256` checksums and publish one GitHub Release without race conditions.
-
----
-
-## 9. What to Improve Next — And How Each Change Will Affect Knit
-
-| Improvement | Current State | How It Will Affect Knit | Tradeoff / Effort |
-| --- | --- | --- | --- |
-| **1. Multi-Stream QUIC** (control on Stream 0, each file on Stream N) | Single bidirectional QUIC stream; `ctrlCh` & `dataCh` share one stream | **Big responsiveness win:** if a file chunk packet drops on UDP, text messages, pings, and `/abort` keep flowing with **zero head-of-line blocking**. Enables future parallel transfers. | Medium — small redesign of `transport.Conn` + `session` read/write loops |
-| **2. Batched `.knitmeta` Flushes + Adaptive Chunk Size** | Flushes JSON `.knitmeta` on every 1 MiB chunk; fixed 1 MiB chunks | **Much higher throughput** on large files & SSDs (fewer disk renames & frame headers on fast LAN/fiber; smaller chunks on flaky mobile links waste less data on drop). | Low — flush every 4–8 chunks or 250ms; at most a few chunks re-sent after hard power loss |
-| **3. NAT / CGNAT Traversal (UPnP/NAT-PMP, IPv6, STUN, or WebRTC/hole-punch)** | Direct UDP `IP:Port` only (works on LAN, IPv6, VPN, port-forward) | **Biggest real-world UX win:** two devices on different home Wi-Fi or mobile 5G networks connect without manual router port forwarding. | Medium (UPnP/STUN) to High (hole-punching/ICE/relay fallback) |
-| **4. Automatic Single-Chunk Retry & Auto-Reconnect Loop** | CRC mismatch emits `ERROR(checksum_mismatch)`; drop requires re-running `/send` | **True set-and-forget reliability:** flaky Wi-Fi blinks recover and finish the transfer automatically without human intervention. | Low–Medium |
-| **5. BLAKE3 Per-Chunk Hashing (Merkle Tree)** | Per-chunk IEEE CRC32 + full-file SHA-256 at end | **Stronger & faster integrity:** catches tampering/corruption per chunk cryptographically (even on resumed partials) and enables parallel chunk verification at GB/s speeds. | Low — adds one small Go dependency |
-| **6. QR Code Pairing (Terminal + Web UI)** | Copy-paste `knit://...` URI string | **Much smoother pairing**, especially when `mobile/` arrives—point camera and connect instantly instead of typing/pasting long tokens. | Low |
-| **7. Folder Transfer (Streaming Archive)** | Single regular files only | **Everyday convenience:** drop an entire folder and stream it as tar/zip on the fly without doubling disk space. | Medium |
-| **8. Stale `.knit/` Cleanup (`knit clean`) & Resume List UI** | Paused `.knitpart`/`.knitmeta` stay until manually aborted or overwritten | **Cleaner disk:** lets users see half-finished transfers right inside `/connect` and resume or clear old ones in one click. | Low |
-| **9. Local Bridge Session Token** | Bound to `127.0.0.1` + loopback CORS only | **Stronger security on shared/multi-user PCs:** blocks other local users/processes from calling the bridge API. | Low |
-| **10. Streaming Web Upload (No Double Copy)** | Browser → temp dir → Go reads temp dir → peer | **Faster starts & lower temp disk use** for giant (10+ GB) files sent from the UI (especially if later wrapped in Tauri/Wails desktop app). | Medium–High |
-| **11. Mobile Client (`mobile/`)** | Empty placeholder folder | Brings Knit to Android/iOS with share-sheet sending, QR scanning, and background-safe transfers. | High |
-| **12. ESLint Setup in `web/`** | CI runs `tsc --noEmit` + `next build` (no ESLint config) | Catches React hook/a11y mistakes automatically in `make check` and GitHub Actions. | Very Low |
-
-### Practical Recommended Order
-1. **Quick wins (big payoff, low effort):** Multi-stream QUIC → batched `.knitmeta` flush + adaptive chunk size → auto-retry/reconnect → `knit clean` + ESLint.
-2. **Everyday usability:** QR code pairing → folder streaming → bridge session token.
-3. **Internet everywhere:** UPnP/NAT-PMP + IPv6 + STUN → hole-punching / WebRTC transport → `mobile/` app.
