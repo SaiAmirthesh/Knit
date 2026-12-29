@@ -1,241 +1,173 @@
 # Knit — Architecture Document (ARCH)
 
-**Version:** 0.2 (MVP Architecture — Logical Role Swap & Pinned TLS/HMAC Framing Locked In)  
-**Repository Layout:** `core/` (Go engine + CLI), `web/` (future), `mobile/` (future), `docs/`
+**Version:** 1.0 (Browser-Only Production Architecture)  
+**Repository Layout:** `core/` (pure Go stdlib signaling & relay server on Render), `webui/` (Next.js 16 static UI on Vercel), `docs/`
 
 ---
 
 ## 1. Architectural Principles
 
-1. **Simple & Monolithic Core First:** Everything needed for networking, security, chunking, resume, rollback, and role swap lives inside `core/internal/...` as a clean Go library with a thin CLI in `core/cmd/Knit`.
-2. **Zero Central File Server:** Devices talk strictly peer-to-peer (max 2 devices).
-3. **Separate Transport Role from Logical Role:** Keeps role swaps instant and reliable even behind NAT/firewalls.
-4. **Pluggable Transport Interface:** MVP uses direct TLS/TCP (`IP:Port` + pinned cert + token). Future versions can plug in UPnP/IPv6, WebRTC DataChannels, or hole-punching without changing the session/protocol/transfer engine.
-5. **Crash-Safe Staging:** Writes never touch the final path until every chunk and the full-file SHA-256 digest pass verification.
+1. **Zero Downloads for Users:** Everything runs inside standard mobile and desktop browsers.
+2. **Zero File Persistence:** The backend is completely stateless and in-memory — no database, no disk storage, no cloud bucket.
+3. **Pure Standard Library Backend:** `core/` has **zero external Go dependencies** (including a minimal RFC 6455 WebSocket server and pure-Go QR encoder), building in under a second into a tiny Docker image.
+4. **P2P First, Encrypted Relay Always Available:** Direct WebRTC DataChannel delivers maximum speed and zero server bandwidth; if strict NAT/5G blocks P2P, traffic transparently falls back to an **end-to-end encrypted WebSocket relay** where the server only sees opaque ciphertext.
+5. **Strict 2-Device Rooms & Logical Turn-Taking:** Keeps pairing, security, and UI state simple and predictable.
 
 ---
 
-## 2. High-Level Architecture
+## 2. System Topology
 
 ```mermaid
 flowchart TB
-    subgraph UI["Interfaces (Thin Frontends)"]
-        CLI["CLI (core/cmd/Knit) - v0.1"]
-        WEB["Web UI (web/) - Future"]
-        MOB["Mobile App (mobile/) - Future"]
+    subgraph HOSTING["Hosted Services"]
+        VERCEL["Vercel<br/>(Static Next.js 16 Export)"]
+        RENDER["Render<br/>(Docker: core/cmd/server)"]
     end
 
-    subgraph CORE["Knit Core Engine (core/internal/)"]
-        API["session: Coordinator & Event API"]
-        ROLE["role: Turn-Taking State Machine"]
-        XFER["transfer: Chunker, Integrity, Resume & Rollback"]
-        PROTO["protocol: Binary Frame Codec"]
-        AUTH["auth: Invite Code, Token & Rate Limit"]
-        TRANS["transport: TLS/TCP Listener & Dialer (Pluggable)"]
-        STORE["storage: .knitpart & .knitmeta Atomic Disk I/O"]
+    subgraph CLIENT_A["Browser A (Host / Initial SENDER)"]
+        UI_A["Next.js UI<br/>(Pairing / Workspace / Activity)"]
+        RTC_A["useWebRTCSession<br/>(WebRTC + WebCrypto + Chunker)"]
     end
 
-    CLI --> API
-    WEB -.-> API
-    MOB -.-> API
-    API --> ROLE
-    API --> XFER
-    API --> AUTH
-    XFER --> STORE
-    XFER --> PROTO
-    ROLE --> PROTO
-    AUTH --> PROTO
-    PROTO --> TRANS
+    subgraph CLIENT_B["Browser B (Guest / Initial RECEIVER)"]
+        UI_B["Next.js UI<br/>(Pairing / Workspace / Activity)"]
+        RTC_B["useWebRTCSession<br/>(WebRTC + WebCrypto + Chunker)"]
+    end
+
+    VERCEL -. "Serves HTML/JS/CSS" .-> UI_A
+    VERCEL -. "Serves HTML/JS/CSS" .-> UI_B
+    UI_A --> RTC_A
+    UI_B --> RTC_B
+
+    RTC_A -- "WSS /ws (signaling)" --> RENDER
+    RTC_B -- "WSS /ws (signaling)" --> RENDER
+    RTC_A <-- "Direct DTLS/SCTP<br/>WebRTC DataChannel (64 KiB chunks)" --> RTC_B
+    RTC_A -. "Fallback: AES-256-GCM binary relay" .-> RENDER
+    RENDER -. "Opaque ciphertext" .-> RTC_B
 ```
-
-### Key Package Boundaries (`core/internal/`)
-- `core/internal/auth` — Generates ephemeral one-time tokens, encodes/parses invite codes (`knit://host:port#token.fp`), computes HMAC challenge-response, enforces brute-force lockout.
-- `core/internal/transport` — Generates ephemeral self-signed TLS 1.3 cert + SHA-256 fingerprint, binds Host TCP listener (max 1 active authenticated peer), dials Client with strict cert pinning. Defines a small `Conn` interface for future transports (UPnP, WebRTC, etc.).
-- `core/internal/protocol` — Encodes/decodes length-prefixed binary frames with strict max-size bounds and mutex-protected writer (allows control/text frames to interleave between chunks).
-- `core/internal/role` — Holds logical state (`SENDER` / `RECEIVER`), handles `ROLE_HANDOFF`, `ROLE_REQUEST`, `ROLE_ACCEPT`, `ROLE_DENY`, and guards outgoing sends.
-- `core/internal/storage` — Manages `<dest>/.knit/<transfer_id>.knitpart`, `<dest>/.knit/<transfer_id>.knitmeta`, chunk bitmap tracking, disk-space checks, filename sanitization, and atomic rename/rollback cleanup.
-- `core/internal/transfer` — Streams outgoing chunks (default 1 MiB), computes per-chunk CRC32 & full-file SHA-256, tracks ACKs, retries failed chunks, orchestrates pause/abort/rollback/resume.
-- `core/internal/session` — Ties everything together into a single event-driven API (`Events() <-chan Event`, `SendText()`, `SendFile()`, `RequestRole()`, `HandoffRole()`, `AcceptTransfer()`, `AbortTransfer()`). Future `web/` or `mobile/` bindings simply subscribe to `Events()`.
 
 ---
 
-## 3. Connection & Security Architecture
+## 3. Package & Module Boundaries
 
-### 3.1 Invite Code Format (MVP)
-A single copy-pasteable string containing everything needed to connect securely without a server:
+### Backend (`core/`) — 100% Go stdlib
+- **`core/cmd/server/main.go`**: Reads environment configuration (`PORT`, `ALLOWED_ORIGINS`, `ROOM_TTL`, `ENABLE_RELAY`, `TURN_*`), mounts `signal.Server`, handles `SIGINT`/`SIGTERM` graceful shutdown.
+- **`core/internal/auth/auth.go`**: Cryptographically random **7-character printable ASCII** code generation (`crypto/rand`, uniform rejection sampling across `0x21`–`0x7E`), validation, and attempt limiter helpers.
+- **`core/internal/qr/qr.go`**: Self-contained ISO/IEC 18004 QR code generator (Byte mode, EC-L, Versions 1–6 up to 134 bytes) emitting crisp `image/svg+xml` via `RenderSVG()` (and terminal rendering via `RenderTerminal()`).
+- **`core/internal/signal/ws.go`**: Minimal RFC 6455 WebSocket server with exact Section 1.3 handshake (`258EAFA5-E914-47DA-95CA-C5AB0DC85B11`), frame masking/fragmentation, auto-Pong, write mutex, and size limits (`256 KiB` text / `2 MiB` binary).
+- **`core/internal/signal/server.go`**: In-memory room registry, constant-time code matching, strict 2-device lock, per-IP 5-attempt lockout, 30s TTL/lockout reaper, 25s WebSocket keepalive pings, exact-origin CORS middleware, and HTTP handlers (`/health`, `/ice`, `/qr`, `/ws`).
 
-```text
-knit://<host>:<port>#<token>.<cert_fp_b32>
-```
-- `<host>:<port>` — Reachable IPv4/IPv6 (e.g., `192.168.1.42:9443` or `[2001:db8::1]:9443`).
-- `<token>` — Random 128-bit one-time secret (base32/base64url encoded). Never logged after display.
-- `<cert_fp_b32>` — **Mandatory** SHA-256 fingerprint of the Host's ephemeral TLS 1.3 cert so the Client strictly pins the exact Host identity (blocks MITM even on untrusted networks). Connections without a matching fingerprint MUST be aborted during TLS handshake.
+### Frontend (`webui/`) — Next.js 16 + React 19 + Tailwind v4
+- **`src/app/layout.tsx`**: App shell, top banner strip, metadata (`title: "Knit"`), `icon.svg` favicon.
+- **`src/app/page.tsx` + `src/features/landing/`**: Marketing/intro landing page (`Hero` with looping MP4 video, `StatsStrip`, `Features`, `HowToUse`, `AboutSection`, `FaqSection`, `CtaFooter`).
+- **`src/app/connect/page.tsx`**: Main app header (`Online`/`Offline`, peer status, `Direct`/`Encrypted` transport pill, role badge, log toggle, disconnect) switching between `Pairing` and `Workspace`.
+- **`src/features/rtc/`**:
+  - `signal.ts`: Normalizes `NEXT_PUBLIC_SIGNAL_URL` (`http`/`https`/`ws`/`wss` → `httpBase` + `wsUrl`), fetches `/ice`, builds `/qr` URLs.
+  - `crypto.ts`: Native WebCrypto helpers — `generateKeyPair()` (ECDH P-256), `deriveSharedKey()` (HKDF-SHA256 salted with room code → AES-256-GCM 256-bit key), `encryptBytes`/`decryptBytes`, `encryptJSON`/`decryptJSON`.
+  - `types.ts`: Strongly typed snapshot, message, transfer, and role types.
+  - `useWebRTCSession.ts`: Core browser session hook handling WebSocket signaling, WebSocket reachability probe (Brave-safe), WebRTC negotiation, 7s relay fallback, chunk streaming with backpressure, Blob assembly, role swap, and logging.
+- **`src/features/pairing/Pairing.tsx`**: Animated **Start Session | Join Session** slider toggle with conditional rendering, waiting room code/link/QR card, and `#fragment` auto-join.
+- **`src/features/workspace/`**: `RoleBar`, `TransferPanel` (drag-drop, progress bar, previews, download button), `MessagePanel` (live chat + ACKs).
+- **`src/features/activity/Activity.tsx`**: Collapsible activity log drawer.
+- **`src/shared/`**: `Brand.tsx` (geometric K mark) and `format.ts` (bytes, speed, time).
 
-*(Manual mode also supported: `knit join --addr <ip:port> --token <token> --fp <fp>`)*
+---
 
-### 3.2 Authentication Handshake
+## 4. Pairing, Negotiation & Fallback Flow
 
 ```mermaid
 sequenceDiagram
-    participant C as Client (Dialer)
-    participant H as Host (Listener)
+    participant A as Host Browser
+    participant S as Go Server (/ws)
+    participant B as Guest Browser
 
-    Note over H: Generate ephemeral TLS 1.3 cert + token + invite code
-    C->>H: TCP + TLS 1.3 (Client verifies Host cert fingerprint)
-    alt Already has 1 authenticated peer
-        H-->>C: ERROR(BUSY) & Close
-    else Slot available
-        C->>H: HELLO (proto_version)
-        H-->>C: HELLO_ACK (32-byte random server_nonce)
-        C->>H: AUTH (HMAC-SHA256(token, server_nonce), peer_name)
-        alt Valid HMAC (constant-time) & not locked out
-            H-->>C: AUTH_OK (conn_id, host_role=SENDER, client_role=RECEIVER)
-            Note over C,H: 1-to-1 lock active; ready for transfers
-        else Invalid HMAC
-            H-->>C: AUTH_ERR (attempts_remaining; locks after 5 fails) & Close
-        end
+    A->>S: create { name }
+    S-->>A: created { code, ttl_sec, relay }
+    Note over A: Shows 7-char code + QR (/connect#code)
+
+    B->>S: join { code, name }
+    S-->>A: peer_joined { peer_name, initiator: true, relay }
+    S-->>B: peer_joined { peer_name, initiator: false, relay }
+
+    par Both generate ECDH P-256 key pairs
+        A->>S: signal { kind: "e2e_pub", jwk }
+        B->>S: signal { kind: "e2e_pub", jwk }
+    and WebRTC handshake (initiator = Host)
+        A->>S: signal { kind: "sdp", offer }
+        S-->>B: signal { kind: "sdp", offer }
+        B->>S: signal { kind: "sdp", answer }
+        S-->>A: signal { kind: "sdp", answer }
+        A<<->>B: Trickled ICE candidates via signal
+    end
+
+    alt DataChannel "knit-data" opens within 7s
+        Note over A,B: transport_mode = "p2p" (Direct)
+    else ICE fails or 7s timeout expires
+        Note over A,B: transport_mode = "relay" (AES-256-GCM via /ws)
     end
 ```
 
-### 3.3 Why Logical Role Swap Beats Transport Re-Bind
-```text
-Transport Layer (fixed for session lifetime):
-  Host = TCP Listener  <====== TLS 1.3 Socket ======>  Client = TCP Dialer
-
-Application Layer (swappable anytime when idle):
-  Initially:   Host [SENDER]   --- files/text --->   Client [RECEIVER]
-  After Swap:  Host [RECEIVER] <--- files/text ---   Client [SENDER]
-```
-If the Client happens to be behind carrier NAT/CGNAT (e.g., phone on 5G), re-binding a listener on the Client would fail immediately. Swapping only the logical Sender baton keeps the single healthy TLS 1.3 socket alive with zero downtime and zero extra port-forwarding.
-
-*Decision:* Logical role swap is the sole role-swap mechanism for Knit. The TCP listener/dialer roles never swap mid-session.
-
 ---
 
-## 4. Wire Protocol Framing
+## 5. Relay Encryption & Binary Chunk Layout
 
-Simple binary header (8 bytes, big-endian) + payload:
+### Binary Chunk Packet
+Every file chunk (up to **64 KiB**) uses a minimal 4-byte header:
 
 ```text
-+-------------------+-------------------+-------------------+------------------------+
-|  Version (1 byte) |   Type (1 byte)   |  Flags (2 bytes)  |  Payload Len (4 bytes) |
-+-------------------+-------------------+-------------------+------------------------+
-|                    Payload (0 .. 16 MiB, bounded by frame type)                    |
-+------------------------------------------------------------------------------------+
++---------------------------+----------------------------------------+
+| chunk_index (4B uint32BE) | raw_chunk_bytes (0 .. 65,536 bytes)    |
++---------------------------+----------------------------------------+
 ```
 
-- **Control / Metadata / Text frames** (`HELLO`, `AUTH`, `ROLE_*`, `TEXT_MSG`, `TRANSFER_INIT`, `TRANSFER_ACCEPT`, `TRANSFER_ABORT`, `ERROR`): JSON payload, max `64 KiB`. Easy to debug, extend, and inspect during early iterations.
-- **Data frames** (`CHUNK_DATA`): Compact binary payload with a fixed **32-byte chunk header** followed by raw chunk bytes (avoids base64 bloat; max total frame payload `16 MiB`):
+### Relay Envelope (when `transport_mode === "relay"`)
+- **Binary chunks** sent as WebSocket binary frames:
   ```text
-  [16B transfer_id (UUID)] [8B chunk_index] [4B chunk_len] [4B crc32_ieee] [chunk_bytes...]
+  [ 12B random IV ] [ AES-256-GCM ciphertext + 16B auth tag ]
   ```
-- **Writer Synchronization & Priority:** One dedicated write loop/goroutine reads from a `ctrlCh` (high priority: `PING/PONG`, `ROLE_*`, `TEXT_MSG`, `TRANSFER_ABORT`) and a `dataCh` (chunks). Every iteration drains `ctrlCh` before pulling the next chunk, preventing head-of-line stalling of control messages or text.
+- **Control packets** (`text`, `file_offer`, `role_handoff`, etc.) sent via `relay_meta` JSON:
+  ```json
+  { "type": "relay_meta", "payload": { "box": "<base64(12B IV || ciphertext)>" } }
+  ```
+- Both sides derive the 256-bit AES-GCM key independently using:
+  `HKDF-SHA256(ikm = ECDH_P256(ownPriv, peerPub), salt = "knit-e2e-v1:" + roomCode, info = "knit-aes-gcm-key")`.
+- Because `peerPub` is exchanged during signaling and mixed with the shared room code, the relay server never holds the key and cannot read or modify transferred data.
 
 ---
 
-## 5. Multipart Transfer, Resume & Rollback Design
+## 6. State Machines
 
-### 5.1 Transfer Sequence
-
-```mermaid
-sequenceDiagram
-    participant S as Current Sender
-    participant R as Current Receiver
-
-    S->>R: TRANSFER_INIT (transfer_id, name, size, chunk_size, total_chunks, sha256)
-    Note over R: Sanitize name, check disk space, check existing .knitmeta
-    alt New transfer accepted
-        R-->>S: TRANSFER_ACCEPT (resume=false, missing=all)
-    else Matching partial .knitmeta found
-        R-->>S: TRANSFER_ACCEPT (resume=true, verified_bitmap)
-    else Declined / no space
-        R-->>S: TRANSFER_REJECT (reason)
-    end
-
-    loop For each unverified chunk index
-        S->>R: CHUNK_DATA (transfer_id, idx, crc32, bytes)
-        Note over R: Verify CRC32 -> write at offset (idx * chunk_size) -> update bitmap
-        R-->>S: CHUNK_ACK (idx)
-    end
-
-    S->>R: TRANSFER_COMMIT (transfer_id)
-    Note over R: Verify full-file SHA-256 on .knitpart
-    alt Digest matches
-        Note over R: Atomic rename .knitpart -> safe dest path; delete .knitmeta
-        R-->>S: TRANSFER_DONE (final_path)
-    else Abort / Rollback requested anytime
-        S->>R: TRANSFER_ABORT (transfer_id, rollback=true)
-        Note over R: Close & delete .knitpart and .knitmeta
-        R-->>S: TRANSFER_ABORTED
-    end
-```
-
-### 5.2 On-Disk Staging Format (`<dest_dir>/.knit/`)
-- `<transfer_id>.knitpart` — Sparse or pre-allocated file written via `WriteAt(data, int64(chunkIndex) * int64(chunkSize))`.
-- `<transfer_id>.knitmeta` — Small JSON file updated atomically (write temp file + `fs.Rename`) after each flush window:
-  ```json
-  {
-    "transfer_id": "7f3c...",
-    "file_name": "archive.tar.gz",
-    "mime_type": "application/gzip",
-    "total_size": 1073741824,
-    "chunk_size": 1048576,
-    "total_chunks": 1024,
-    "file_sha256": "a1b2c3...",
-    "received_bitmap_b64": "...",
-    "updated_at": "2026-12-23T06:30:00Z"
-  }
-  ```
-- **Why `WriteAt` + bitmap?**
-  - Supports **exact chunk resume** even if chunks arrive out of order in future parallel-stream upgrades.
-  - Zero temporary chunk-file explosion (10,000 chunks = still just **1** `.knitpart` file + **1** `.knitmeta` file).
-  - Rollback is just closing the file handle and deleting those 2 files.
-
-### 5.3 Transfer State Machine
-
+### Transfer State Machine (per browser)
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
-    Idle --> Offered: Send/Recv TRANSFER_INIT
-    Offered --> Rejected: TRANSFER_REJECT
-    Offered --> Active: TRANSFER_ACCEPT
-    Active --> Paused: Disconnect / ABORT(rollback=false)
-    Paused --> Offered: Reconnect & re-send TRANSFER_INIT
-    Active --> Committing: All chunks sent (TRANSFER_COMMIT)
-    Committing --> Completed: SHA-256 OK & atomic rename
-    Committing --> Failed: SHA-256 mismatch
-    Active --> RolledBack: ABORT(rollback=true)
-    Paused --> RolledBack: ABORT(rollback=true)
-    Failed --> RolledBack: Rollback requested
-    Rejected --> Idle
-    Completed --> Idle
-    RolledBack --> Idle
+    Idle --> Offered: file_offer sent/received
+    Offered --> Idle: file_reject / file_abort
+    Offered --> Active: file_accept (or auto-accept)
+    Active --> Idle: file_abort (pause/cancel)
+    Active --> Completed: all chunks + file_done (Blob URL created)
+    Completed --> Idle: ready for next transfer
 ```
 
----
-
-## 6. Role-Swap State Machine
-
+### Role-Swap State Machine
 ```mermaid
 stateDiagram-v2
-    [*] --> HostSending: AUTH_OK
-    HostSending --> ClientSending: Host sends ROLE_HANDOFF + Client ROLE_ACK
-    HostSending --> SwapRequestedByClient: Client sends ROLE_REQUEST
-    SwapRequestedByClient --> ClientSending: Host sends ROLE_ACCEPT
-    SwapRequestedByClient --> HostSending: Host sends ROLE_DENY
-    ClientSending --> HostSending: Client sends ROLE_HANDOFF + Host ROLE_ACK
-    ClientSending --> SwapRequestedByHost: Host sends ROLE_REQUEST
-    SwapRequestedByHost --> HostSending: Client sends ROLE_ACCEPT
-    SwapRequestedByHost --> ClientSending: Client sends ROLE_DENY
+    [*] --> HostSending: peer_joined
+    HostSending --> GuestSending: Host role_handoff -> Guest role_ack
+    HostSending --> RequestedByGuest: Guest role_request
+    RequestedByGuest --> GuestSending: Host Accept (role_handoff -> role_ack)
+    RequestedByGuest --> HostSending: Host Deny (role_deny)
+    GuestSending --> HostSending: Guest role_handoff -> Host role_ack
+    GuestSending --> RequestedByHost: Host role_request
+    RequestedByHost --> HostSending: Guest Accept (role_handoff -> role_ack)
+    RequestedByHost --> GuestSending: Guest Deny (role_deny)
 ```
 
 ---
 
-## 7. Future Connectivity Evolution (Zero Core Rewrite)
+## 7. Reliability Notes & Real-World Findings
 
-Because `core/internal/session` depends only on a small `transport.Conn` interface (`Read`, `Write`, `Close`, `RemoteAddr`), future iterations can swap or layer connection strategies cleanly:
-
-1. **v0.1 (Now):** Direct `IP:Port` + TLS 1.3 pinned cert + one-time password token.
-2. **v0.2:** Auto-detect LAN IP + public IPv6 + optional UPnP/NAT-PMP port mapping + public STUN reflexive IP discovery.
-3. **v0.3:** Local `web/` dashboard served on `127.0.0.1` over HTTP/WebSocket driving `core/internal/session`.
-4. **v0.4+:** WebRTC DataChannel (ICE/STUN) or manual SDP / PAKE rendezvous transport for strict CGNAT mobile-to-mobile connections, plus `mobile/` client wrapping `core`.
+- **Brave Shields & Privacy Blockers:** Cross-origin `fetch("/health")` requests to `onrender.com` are blocked by Brave Shields (`0 B transferred`). Knit therefore checks reachability with a lightweight **WebSocket probe** directly on `/ws`, matching the real pairing transport.
+- **Render Free-Tier Cold Starts:** Services sleep after ~15 minutes idle and take 20–30s to wake. The probe uses a `25s` timeout and retries every `6s` while offline, and **Create Code** / **Join Session** are never disabled by the indicator.
+- **Exact Origin Allowlisting:** `ALLOWED_ORIGINS` matches `scheme://host` strictly (e.g., `https://tryknit.vercel.app`) with no trailing path.
+- **RFC 6455 Compliance:** Handshake vector `dGhlIHNhbXBsZSBub25jZQ==` → `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=` is verified by automated tests in `core/internal/signal/server_test.go`.
