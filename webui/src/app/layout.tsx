@@ -16,7 +16,6 @@ export default function RootLayout({
       <body className="antialiased">
         <div className="knit-strip px-3 py-2 text-center font-semibold">
           Private sharing &nbsp;/&nbsp; Encrypted by default &nbsp;/&nbsp; No account needed
-          &nbsp;/&nbsp; 2 devices max
         </div>
         <main className="knit-shell">{children}</main>
       </body>
