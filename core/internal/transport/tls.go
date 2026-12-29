@@ -188,29 +188,14 @@ func DialTLSPinned(ctx context.Context, addr string, expectedFingerprint [sha256
 }
 
 // DetectAdvertiseHost returns the best non-loopback IPv4 address for display in an invite code,
-// falling back to 127.0.0.1 when no external interface is available.
+// falling back to a global IPv6 address or 127.0.0.1 when no external interface is available.
 func DetectAdvertiseHost() string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return "127.0.0.1"
+	info := DetectLocalAddresses()
+	if info.LANIPv4 != "" {
+		return info.LANIPv4
 	}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() {
-				continue
-			}
-			if ip4 := ipNet.IP.To4(); ip4 != nil {
-				return ip4.String()
-			}
-		}
+	if info.PublicIPv6 != "" {
+		return info.PublicIPv6
 	}
 	return "127.0.0.1"
 }
