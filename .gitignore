@@ -7,3 +7,4 @@ next-env.d.ts
 core/bin
 core/internal/bridge/dist/*
 !core/internal/bridge/dist/.gitkeep
+*:Zone.Identifier
