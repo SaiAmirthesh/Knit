@@ -1,4 +1,4 @@
-.PHONY: help setup setup-backend setup-frontend dev-backend dev-frontend run-host build build-backend build-frontend test vet fmt fmt-check typecheck cross-build check check-backend check-frontend clean
+.PHONY: help setup setup-backend setup-frontend dev-backend dev-frontend run-host build build-backend build-frontend build-single test vet fmt fmt-check typecheck cross-build check check-backend check-frontend clean
 
 CORE_DIR := core
 WEB_DIR := webui
@@ -38,6 +38,13 @@ build-backend: ## Build Go binary to core/bin/knit
 build-frontend: ## Build Next.js production app with Bun
 	cd $(WEB_DIR) && bun run build
 
+build-single: build-frontend ## Build single self-contained binary with embedded Web UI
+	@mkdir -p $(CORE_DIR)/internal/bridge/dist $(BIN_DIR)
+	@find $(CORE_DIR)/internal/bridge/dist -mindepth 1 ! -name '.gitkeep' -exec rm -rf {} +
+	@cp -r $(WEB_DIR)/out/* $(CORE_DIR)/internal/bridge/dist/
+	@find $(CORE_DIR)/internal/bridge/dist -name '*:Zone.Identifier' -delete
+	cd $(CORE_DIR) && go build -o bin/knit ./cmd/Knit
+
 test: ## Run Go tests with race detector
 	cd $(CORE_DIR) && go test -race -v ./...
 
@@ -69,5 +76,6 @@ check-frontend: typecheck build-frontend ## Run all frontend CI checks (uses ins
 
 check: check-backend check-frontend ## Run full CI pipeline checks locally before pushing
 
-clean: ## Remove build artifacts (core/bin and webui/.next)
+clean: ## Remove build artifacts (core/bin, webui/.next, embedded UI dist)
 	rm -rf $(BIN_DIR) $(WEB_DIR)/.next $(WEB_DIR)/out
+	find $(CORE_DIR)/internal/bridge/dist -mindepth 1 ! -name '.gitkeep' -exec rm -rf {} +

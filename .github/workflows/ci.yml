@@ -80,6 +80,13 @@ jobs:
       - name: Production build
         run: bun run build
 
+      - name: Upload static UI export
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-out
+          path: webui/out
+          if-no-files-found: error
+
   release-build:
     name: Build Release (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: [backend, frontend]
@@ -115,6 +122,12 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
 
+      - name: Download static UI export
+        uses: actions/download-artifact@v4
+        with:
+          name: webui-out
+          path: core/internal/bridge/dist
+
       - name: Build release binary
         working-directory: core
         env:
@@ -122,6 +135,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: |
+          find internal/bridge/dist -name '*:Zone.Identifier' -delete || true
           mkdir -p ../dist
           OUT="knit${{ matrix.ext }}"
           go build -trimpath -ldflags="-s -w" -o "../dist/${OUT}" ./cmd/Knit

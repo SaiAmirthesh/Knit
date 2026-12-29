@@ -5,3 +5,5 @@ out
 next-env.d.ts
 .env
 core/bin
+core/internal/bridge/dist/*
+!core/internal/bridge/dist/.gitkeep
