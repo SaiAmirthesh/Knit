@@ -69,11 +69,11 @@ export function CtaFooter() {
           </div>
           <div className="space-y-2">
             <p className="font-mono text-[10px] uppercase tracking-wider text-[#6f776f]">
-              Downloads
+              Connection
             </p>
-            <p className="font-mono text-xs text-[#c6ccc6]">~/Downloads/Knit</p>
+            <p className="font-mono text-xs text-[#c6ccc6]">WebRTC P2P + E2E Relay</p>
             <p className="text-[11px] text-[#6f776f]">
-              Start local helper: <code className="text-[#23f670]">go run ./cmd/Knit web</code>
+              Works directly in any mobile or desktop browser.
             </p>
           </div>
         </div>

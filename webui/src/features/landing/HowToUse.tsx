@@ -8,8 +8,8 @@ const STEPS = [
     label: "Start a session",
     title: "Open Knit on both devices",
     detail:
-      "Run the small Knit helper on each computer, open the Connect page, and press Start a session on the device sending first. You instantly get a private, one-time invite code.",
-    hint: "Command: cd core && go run ./cmd/Knit web",
+      "Open the Connect page in any browser on your phone or laptop and click Start a session on the device sending first. You instantly get a private 7-character code and QR code.",
+    hint: "No downloads, no installs, no accounts needed.",
     previewTitle: "Room Created · Waiting for Peer",
     previewBody: "One-time code generated · Expires in 10 minutes · 2 devices max",
   },
