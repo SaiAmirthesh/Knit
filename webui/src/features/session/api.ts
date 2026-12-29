@@ -1,10 +1,29 @@
 import type { Snapshot } from "./types";
 
-export const BRIDGE_URL =
-  process.env.NEXT_PUBLIC_BRIDGE_URL?.replace(/\/$/, "") || "http://127.0.0.1:8787";
+const DEFAULT_BRIDGE_URL = "http://127.0.0.1:8787";
+
+export function getBridgeBaseUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_BRIDGE_URL?.replace(/\/$/, "");
+  if (configured) return configured;
+  if (typeof window !== "undefined") {
+    // When served directly by `knit web` (single-binary mode), talk to the same origin.
+    if (window.location.protocol.startsWith("http") && window.location.port !== "3000") {
+      return "";
+    }
+  }
+  return DEFAULT_BRIDGE_URL;
+}
+
+export function getBridgeDisplayUrl(): string {
+  const base = getBridgeBaseUrl();
+  if (base) return base;
+  return typeof window !== "undefined" ? window.location.origin : DEFAULT_BRIDGE_URL;
+}
+
+export const BRIDGE_URL = DEFAULT_BRIDGE_URL;
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BRIDGE_URL}${path}`, {
+  const res = await fetch(`${getBridgeBaseUrl()}${path}`, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
@@ -82,5 +101,5 @@ export const bridgeApi = {
       body: JSON.stringify({ reason: reason || "" }),
     }),
   previewUrl: (relativePath?: string) =>
-    relativePath ? `${BRIDGE_URL}${relativePath}` : "",
+    relativePath ? `${getBridgeBaseUrl()}${relativePath}` : "",
 };

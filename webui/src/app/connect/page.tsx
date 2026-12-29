@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Activity } from "@/features/activity";
 import { Pairing } from "@/features/pairing";
-import { BRIDGE_URL, bridgeApi, useSession } from "@/features/session";
+import { BRIDGE_URL, bridgeApi, getBridgeDisplayUrl, useSession } from "@/features/session";
 import { Workspace } from "@/features/workspace";
 import { Brand } from "@/shared/Brand";
 
@@ -11,6 +11,11 @@ export default function ConnectPage() {
   const session = useSession();
   const { snap, busy, runAction, bridgeOnline, error, notice, setNotice, setError } = session;
   const [activityOpen, setActivityOpen] = useState(false);
+  const bridgeDisplayUrl = useSyncExternalStore(
+    () => () => {},
+    getBridgeDisplayUrl,
+    () => BRIDGE_URL
+  );
 
   const idle = snap.status === "disconnected";
   const connected = snap.status === "connected";
@@ -78,7 +83,7 @@ export default function ConnectPage() {
             : bridgeOnline
               ? "Local Knit helper online"
               : "Local Knit helper offline"}
-          <span className="ml-2 text-[#6f776f]">({BRIDGE_URL})</span>
+          <span className="ml-2 text-[#6f776f]">({bridgeDisplayUrl})</span>
         </span>
         {bridgeOnline === false && (
           <span className="normal-case text-[#d4ff98]">

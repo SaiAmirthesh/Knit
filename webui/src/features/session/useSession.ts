@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BRIDGE_URL } from "./api";
+import { getBridgeBaseUrl } from "./api";
 import type { Snapshot } from "./types";
 
 const EMPTY_SNAPSHOT: Snapshot = {
@@ -39,7 +39,7 @@ export function useSession() {
 
     function connect() {
       if (disposed) return;
-      const source = new EventSource(`${BRIDGE_URL}/api/events`);
+      const source = new EventSource(`${getBridgeBaseUrl()}/api/events`);
       stream = source;
 
       source.addEventListener("snapshot", (event) => {
