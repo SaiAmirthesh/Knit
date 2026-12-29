@@ -3,8 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Knit",
-  description:
-    "Send files, images, and quick text directly between two devices with no cloud server and no account needed.",
+  description: "Share files, photos, and quick notes privately between two devices.",
 };
 
 export default function RootLayout({
@@ -15,10 +14,6 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="antialiased">
-        <div className="knit-strip px-3 py-2 text-center font-semibold">
-          Direct device-to-device sharing &nbsp;/&nbsp; Encrypted by default &nbsp;/&nbsp; No cloud
-          server &nbsp;/&nbsp; 2 devices max
-        </div>
         <main className="knit-shell">{children}</main>
       </body>
     </html>

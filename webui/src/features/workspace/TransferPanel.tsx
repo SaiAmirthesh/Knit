@@ -179,7 +179,7 @@ export function TransferPanel({
           {isSender ? "Drop a file or photo here" : "Switch to sender to share a file"}
         </p>
         <p className="mt-1 text-xs text-[#9da49d]">
-          Sent directly browser-to-browser with E2E encryption.
+          Private, direct sharing between your two devices.
         </p>
         <button
           type="button"

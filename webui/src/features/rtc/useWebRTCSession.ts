@@ -225,19 +225,38 @@ export function useWebRTCSession() {
     }));
   }, [cleanupPeer]);
 
-  // Health check on mount.
+  // Continuous health check so the online/offline indicator stays accurate
+  // (including while a sleeping server wakes up).
   useEffect(() => {
     const { httpBase } = getSignalEndpoints();
-    let cancelled = false;
-    fetch(`${httpBase}/health`, { cache: "no-store" })
-      .then((res) => {
-        if (!cancelled) setServerOnline(res.ok);
-      })
-      .catch(() => {
-        if (!cancelled) setServerOnline(false);
-      });
+    let disposed = false;
+    let timer: number | undefined;
+
+    async function check() {
+      if (disposed) return;
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        setServerOnline(true);
+        timer = window.setTimeout(check, 20000);
+        return;
+      }
+      const ctrl = new AbortController();
+      const timeout = window.setTimeout(() => ctrl.abort(), 8000);
+      try {
+        const res = await fetch(`${httpBase}/health`, { signal: ctrl.signal });
+        if (!disposed) setServerOnline(res.ok);
+        timer = window.setTimeout(check, res.ok ? 25000 : 4000);
+      } catch {
+        if (!disposed) setServerOnline(false);
+        timer = window.setTimeout(check, 4000);
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    }
+
+    void check();
     return () => {
-      cancelled = true;
+      disposed = true;
+      window.clearTimeout(timer);
     };
   }, []);
 
@@ -608,7 +627,7 @@ export function useWebRTCSession() {
       dc.onopen = () => {
         window.clearTimeout(p2pTimerRef.current);
         setTransport("p2p");
-        appendLog("info", "Direct encrypted WebRTC P2P connection established.");
+        appendLog("info", "Direct private link connected.");
       };
       dc.onmessage = (ev) => {
         if (typeof ev.data === "string") {
@@ -624,7 +643,7 @@ export function useWebRTCSession() {
       dc.onclose = () => {
         if (transportRef.current === "p2p" && relayAllowedRef.current && sharedKeyRef.current) {
           setTransport("relay");
-          appendLog("warn", "Direct P2P closed — switched to E2E-encrypted relay.");
+          appendLog("warn", "Switched to encrypted backup connection.");
         }
       };
     },
@@ -659,7 +678,7 @@ export function useWebRTCSession() {
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === "failed" && relayAllowedRef.current && sharedKeyRef.current) {
           setTransport("relay");
-          appendLog("warn", "Direct P2P blocked by NAT — using E2E-encrypted relay.");
+          appendLog("warn", "Using encrypted backup connection.");
         }
       };
 
@@ -678,9 +697,9 @@ export function useWebRTCSession() {
         if (transportRef.current !== "p2p") {
           if (relayAllowedRef.current && sharedKeyRef.current) {
             setTransport("relay");
-            appendLog("info", "Using E2E-encrypted WebSocket relay (AES-256-GCM).");
+            appendLog("info", "Connected via encrypted backup link.");
           } else {
-            setError("Could not establish a direct P2P connection across this network.");
+            setError("Could not connect across this network. Please try again.");
           }
         }
       }, P2P_TIMEOUT_MS);
@@ -704,7 +723,7 @@ export function useWebRTCSession() {
       ws.onerror = () => {
         setServerOnline(false);
         setBusy(false);
-        setError("Could not reach the Knit signaling server.");
+        setError("Service is currently unreachable. Please try again in a moment.");
       };
 
       ws.onclose = () => {
@@ -766,8 +785,8 @@ export function useWebRTCSession() {
               local_name: localNameRef.current,
               messages: [],
             }));
-            appendLog("info", `Room created with code ${code}`);
-            setNotice("Share the 7-character code or let your phone scan the QR code.");
+            appendLog("info", `Session created (${code})`);
+            setNotice("Share this code or let the other device scan the QR.");
             break;
           }
 
