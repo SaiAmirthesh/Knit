@@ -17,9 +17,12 @@ import (
 	"time"
 
 	"Knit/internal/auth"
+	"Knit/internal/history"
+	"Knit/internal/nat"
 	"Knit/internal/role"
 	"Knit/internal/session"
 	"Knit/internal/storage"
+	"Knit/internal/transport"
 )
 
 const (
@@ -90,11 +93,20 @@ type RoleRequestView struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
+// AltInvite describes an additional reachable invite URI (e.g. public IPv6, UPnP/NAT-PMP, STUN).
+type AltInvite struct {
+	Label string `json:"label"`
+	Code  string `json:"code"`
+}
+
 // Snapshot is the full state broadcast to connected Web UI clients via GET /api/state and SSE.
 type Snapshot struct {
 	Status             string              `json:"status"` // "disconnected", "listening", "connected"
 	Mode               string              `json:"mode"`   // "", "host", "join"
 	InviteCode         string              `json:"invite_code,omitempty"`
+	AltInvites         []AltInvite         `json:"alt_invites"`
+	NATStatus          string              `json:"nat_status,omitempty"`
+	AutoAccept         bool                `json:"auto_accept"`
 	HostAddr           string              `json:"host_addr,omitempty"`
 	LocalName          string              `json:"local_name,omitempty"`
 	PeerName           string              `json:"peer_name,omitempty"`
@@ -117,6 +129,7 @@ type Server struct {
 	mu         sync.Mutex
 	host       *session.Host
 	client     *session.PeerSession
+	natMapping *nat.Mapping
 	stopEvents context.CancelFunc
 	state      Snapshot
 	uploadDirs map[string]string // transfer_id -> temp upload directory to remove after finish/abort
@@ -150,6 +163,7 @@ func NewServer(cfg Config) (*Server, error) {
 		state: Snapshot{
 			Status:         "disconnected",
 			DestDir:        destDir,
+			AltInvites:     []AltInvite{},
 			Messages:       []MessageItem{},
 			CompletedFiles: []CompletedFileView{},
 			Logs:           []LogEntry{},
@@ -313,6 +327,8 @@ func (s *Server) snapshotLocked() Snapshot {
 		cp := *s.state.ActiveTransfer
 		snap.ActiveTransfer = &cp
 	}
+	snap.AltInvites = make([]AltInvite, len(s.state.AltInvites))
+	copy(snap.AltInvites, s.state.AltInvites)
 	snap.Messages = make([]MessageItem, len(s.state.Messages))
 	copy(snap.Messages, s.state.Messages)
 	snap.CompletedFiles = make([]CompletedFileView, len(s.state.CompletedFiles))
@@ -365,13 +381,18 @@ func (s *Server) disconnectActive() {
 	stop := s.stopEvents
 	h := s.host
 	c := s.client
+	nm := s.natMapping
 	s.stopEvents = nil
 	s.host = nil
 	s.client = nil
+	s.natMapping = nil
 	s.cleanupAllUploadsLocked()
 	s.state.Status = "disconnected"
 	s.state.Mode = ""
 	s.state.InviteCode = ""
+	s.state.AltInvites = []AltInvite{}
+	s.state.NATStatus = ""
+	s.state.AutoAccept = false
 	s.state.HostAddr = ""
 	s.state.PeerName = ""
 	s.state.ConnID = ""
@@ -391,6 +412,11 @@ func (s *Server) disconnectActive() {
 	}
 	if h != nil {
 		_ = h.Close()
+	}
+	if nm != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = nm.Close(ctx)
+		cancel()
 	}
 }
 
@@ -575,6 +601,16 @@ func (s *Server) applyEvent(ev session.Event, isHost bool) {
 		if len(s.state.CompletedFiles) > maxCompleted {
 			s.state.CompletedFiles = s.state.CompletedFiles[:maxCompleted]
 		}
+		_ = history.Append(s.destDir, history.Entry{
+			Direction:  dir,
+			PeerName:   ev.PeerName,
+			TransferID: ev.TransferID,
+			FileName:   ev.FileName,
+			Kind:       kind,
+			TotalSize:  ev.TotalSize,
+			FinalPath:  ev.FinalPath,
+			Status:     "completed",
+		})
 		s.appendLogLocked("info", fmt.Sprintf("Completed %s %q", dir, ev.FileName))
 
 	case session.EventTransferAborted:
@@ -585,6 +621,18 @@ func (s *Server) applyEvent(ev session.Event, isHost bool) {
 		if ev.Rollback {
 			action = "rolled back"
 		}
+		status := "paused"
+		if ev.Rollback {
+			status = "aborted"
+		}
+		_ = history.Append(s.destDir, history.Entry{
+			Direction:  "in",
+			PeerName:   ev.PeerName,
+			TransferID: ev.TransferID,
+			FileName:   ev.FileName,
+			Status:     status,
+			Reason:     ev.Reason,
+		})
 		s.appendLogLocked("warn", fmt.Sprintf("Transfer %s (%s)", action, ev.Reason))
 
 	case session.EventRejected:
@@ -722,6 +770,10 @@ type hostReq struct {
 	AdvertiseHost string `json:"advertise_host"`
 	Name          string `json:"name"`
 	TTL           string `json:"ttl"`
+	UPnP          bool   `json:"upnp"`
+	STUN          bool   `json:"stun"`
+	STUNServer    string `json:"stun_server"`
+	AutoAccept    bool   `json:"auto_accept"`
 }
 
 func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
@@ -755,19 +807,85 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		PeerName:   req.Name,
 		PairingTTL: ttl,
 		DestDir:    s.destDir,
+		AutoAccept: req.AutoAccept,
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
+	inv := h.Invite()
+	addrs := transport.DetectLocalAddresses()
+	altInvites := []AltInvite{}
+	var natNotes []string
+	var mapping *nat.Mapping
+
+	if addrs.PublicIPv6 != "" && addrs.PublicIPv6 != inv.Host {
+		v6Inv := inv
+		v6Inv.Host = addrs.PublicIPv6
+		if code, e := v6Inv.Encode(); e == nil {
+			altInvites = append(altInvites, AltInvite{Label: "Public IPv6", Code: code})
+		}
+	}
+
+	if req.UPnP {
+		natCtx, cancelNAT := context.WithTimeout(r.Context(), 6*time.Second)
+		m, mErr := nat.MapPort(natCtx, "UDP", addrs.LANIPv4, inv.Port, inv.Port, maxDuration(ttl, 30*time.Minute), "Knit P2P")
+		cancelNAT()
+		if mErr != nil {
+			natNotes = append(natNotes, "UPnP/NAT-PMP failed: "+mErr.Error())
+		} else {
+			mapping = m
+			natNotes = append(natNotes, fmt.Sprintf("%s mapped UDP %d -> %d", m.Method, m.ExternalPort, m.InternalPort))
+			if m.ExternalIP != "" && m.ExternalIP != inv.Host {
+				extInv := inv
+				extInv.Host = m.ExternalIP
+				extInv.Port = m.ExternalPort
+				if code, e := extInv.Encode(); e == nil {
+					altInvites = append(altInvites, AltInvite{Label: "Public (" + m.Method + ")", Code: code})
+				}
+			}
+		}
+	}
+
+	if req.STUN {
+		var servers []string
+		if s := strings.TrimSpace(req.STUNServer); s != "" {
+			servers = []string{s}
+		}
+		stunCtx, cancelSTUN := context.WithTimeout(r.Context(), 5*time.Second)
+		ep, srv, sErr := nat.DiscoverPublicEndpoint(stunCtx, servers)
+		cancelSTUN()
+		if sErr != nil {
+			natNotes = append(natNotes, "STUN failed: "+sErr.Error())
+		} else {
+			natNotes = append(natNotes, fmt.Sprintf("STUN (%s) sees %s", srv, ep.String()))
+			if ep.IP != nil {
+				stunInv := inv
+				stunInv.Host = ep.IP.String()
+				if mapping != nil {
+					stunInv.Port = mapping.ExternalPort
+				}
+				if stunInv.Host != inv.Host {
+					if code, e := stunInv.Encode(); e == nil {
+						altInvites = append(altInvites, AltInvite{Label: "Public (STUN)", Code: code})
+					}
+				}
+			}
+		}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
 	s.host = h
+	s.natMapping = mapping
 	s.stopEvents = cancel
 	s.state.Status = "listening"
 	s.state.Mode = "host"
 	s.state.InviteCode = h.InviteCode()
+	s.state.AltInvites = altInvites
+	s.state.NATStatus = strings.Join(natNotes, " · ")
+	s.state.AutoAccept = req.AutoAccept
 	s.state.HostAddr = h.Addr()
 	s.state.LocalName = req.Name
 	s.state.Role = string(role.Sender)
@@ -777,6 +895,9 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	s.state.ActiveTransfer = nil
 	s.state.PendingRoleRequest = nil
 	s.appendLogLocked("info", fmt.Sprintf("Hosting on %s (TTL %s)", h.Addr(), ttl))
+	if s.state.NATStatus != "" {
+		s.appendLogLocked("info", s.state.NATStatus)
+	}
 	snap := s.snapshotLocked()
 	s.broadcastLocked()
 	s.mu.Unlock()
@@ -785,12 +906,20 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snap)
 }
 
+func maxDuration(a, b time.Duration) time.Duration {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 type joinReq struct {
-	Code  string `json:"code"`
-	Addr  string `json:"addr"`
-	Token string `json:"token"`
-	FP    string `json:"fp"`
-	Name  string `json:"name"`
+	Code       string `json:"code"`
+	Addr       string `json:"addr"`
+	Token      string `json:"token"`
+	FP         string `json:"fp"`
+	Name       string `json:"name"`
+	AutoAccept bool   `json:"auto_accept"`
 }
 
 func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
@@ -821,8 +950,9 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	defer cancelDial()
 
 	ps, err := session.Join(dialCtx, inv, session.Config{
-		PeerName: req.Name,
-		DestDir:  s.destDir,
+		PeerName:   req.Name,
+		DestDir:    s.destDir,
+		AutoAccept: req.AutoAccept,
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -836,6 +966,9 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	s.state.Status = "connected"
 	s.state.Mode = "join"
 	s.state.InviteCode = ""
+	s.state.AltInvites = []AltInvite{}
+	s.state.NATStatus = ""
+	s.state.AutoAccept = req.AutoAccept
 	s.state.HostAddr = inv.Addr()
 	s.state.LocalName = req.Name
 	s.state.PeerName = ps.PeerName()

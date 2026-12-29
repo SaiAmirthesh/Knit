@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSanitizeAndCollision(t *testing.T) {
@@ -108,5 +109,61 @@ func TestStagingResumeCommitAndRollback(t *testing.T) {
 	}
 	if _, err := os.Stat(rm); !os.IsNotExist(err) {
 		t.Fatalf("expected rolled-back meta deleted, err=%v", err)
+	}
+}
+
+func TestCleanStaging(t *testing.T) {
+	dir := t.TempDir()
+	stagingDir := filepath.Join(dir, StagingDirName)
+	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	stalePart := filepath.Join(stagingDir, "old.knitpart")
+	staleMeta := filepath.Join(stagingDir, "old.knitmeta")
+	freshPart := filepath.Join(stagingDir, "new.knitpart")
+	histFile := filepath.Join(stagingDir, "history.jsonl")
+
+	for _, p := range []string{stalePart, staleMeta, freshPart, histFile} {
+		if err := os.WriteFile(p, []byte("1234"), 0o644); err != nil {
+			t.Fatalf("WriteFile(%s): %v", p, err)
+		}
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	for _, p := range []string{stalePart, staleMeta, histFile} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatalf("Chtimes(%s): %v", p, err)
+		}
+	}
+
+	// Dry run leaves files intact.
+	dry, err := CleanStaging(dir, 24*time.Hour, true)
+	if err != nil {
+		t.Fatalf("CleanStaging dryRun: %v", err)
+	}
+	if dry.FilesRemoved != 2 || dry.BytesFreed != 8 {
+		t.Fatalf("unexpected dryRun result: %+v", dry)
+	}
+	if _, err := os.Stat(stalePart); err != nil {
+		t.Fatalf("dryRun should not remove %s", stalePart)
+	}
+
+	// Real clean removes stale .knitpart/.knitmeta, preserves fresh .knitpart and history.jsonl.
+	res, err := CleanStaging(dir, 24*time.Hour, false)
+	if err != nil {
+		t.Fatalf("CleanStaging: %v", err)
+	}
+	if res.FilesRemoved != 2 || res.BytesFreed != 8 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	for _, gone := range []string{stalePart, staleMeta} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed", gone)
+		}
+	}
+	for _, keep := range []string{freshPart, histFile} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("expected %s preserved: %v", keep, err)
+		}
 	}
 }

@@ -8,6 +8,7 @@ const EMPTY_SNAPSHOT: Snapshot = {
   status: "disconnected",
   mode: "",
   dest_dir: "Downloads/Knit",
+  alt_invites: [],
   messages: [],
   completed_files: [],
   logs: [],
@@ -17,6 +18,7 @@ function normalizeSnapshot(raw: Partial<Snapshot> | null | undefined): Snapshot 
   return {
     ...EMPTY_SNAPSHOT,
     ...raw,
+    alt_invites: Array.isArray(raw?.alt_invites) ? raw.alt_invites : [],
     messages: Array.isArray(raw?.messages) ? raw.messages : [],
     completed_files: Array.isArray(raw?.completed_files) ? raw.completed_files : [],
     logs: Array.isArray(raw?.logs) ? raw.logs : [],

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -15,8 +16,12 @@ import (
 
 	"Knit/internal/auth"
 	"Knit/internal/bridge"
+	"Knit/internal/history"
+	"Knit/internal/nat"
+	"Knit/internal/qr"
 	"Knit/internal/session"
 	"Knit/internal/storage"
+	"Knit/internal/transport"
 )
 
 func main() {
@@ -41,6 +46,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
+	case "clean":
+		if err := runClean(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "history":
+		if err := runHistory(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -51,13 +66,15 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println("Knit - 1-to-1 encrypted peer-to-peer sharing (MVP v0.1)")
+	fmt.Println("Knit - 1-to-1 encrypted peer-to-peer sharing (v0.2)")
 	fmt.Println()
 	fmt.Println("Usage:")
-	fmt.Println("  knit host [--bind 0.0.0.0] [--port 9443] [--host <ip>] [--ttl 10m] [--name <name>]")
-	fmt.Println("  knit join <code> [--name <name>]")
-	fmt.Println("  knit join --addr <ip:port> --token <token> --fp <fp> [--name <name>]")
+	fmt.Println("  knit host [--bind 0.0.0.0] [--port 9443] [--host <ip>] [--ttl 10m] [--name <name>] [--upnp] [--stun] [--stun-server <addr>] [--auto-accept] [--no-qr]")
+	fmt.Println("  knit join <code> [--name <name>] [--auto-accept] [--max-retries 5] [--retry-delay 2s]")
+	fmt.Println("  knit join --addr <ip:port> --token <token> --fp <fp> [--name <name>] [--auto-accept]")
 	fmt.Println("  knit web [--listen 127.0.0.1:8787]")
+	fmt.Println("  knit clean [--older-than 24h] [--dry-run]")
+	fmt.Println("  knit history [--limit 20]")
 	if dir, err := storage.DefaultDestDir(); err == nil {
 		fmt.Printf("\nDownloads are always saved to: %s\n", dir)
 	}
@@ -78,26 +95,122 @@ func runHost(args []string) error {
 	advHost := fs.String("host", "", "advertised IP/hostname for the invite code (auto-detected if empty)")
 	ttl := fs.Duration("ttl", session.DefaultPairingTTL, "unpaired invite code TTL")
 	name := fs.String("name", defaultPeerName("host"), "display name shown to peer")
+	enableUPnP := fs.Bool("upnp", false, "attempt UPnP / NAT-PMP automatic UDP port forwarding")
+	enableSTUN := fs.Bool("stun", false, "query STUN servers to discover public reflexive endpoint")
+	stunServer := fs.String("stun-server", "", "custom STUN server host:port (used with --stun)")
+	autoAccept := fs.Bool("auto-accept", false, "automatically accept incoming file transfers")
+	noQR := fs.Bool("no-qr", false, "do not print QR code in the terminal")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
+	destDir, _ := storage.DefaultDestDir()
 	bindAddr := net.JoinHostPort(*bind, strconv.Itoa(*port))
 	host, err := session.StartHost(bindAddr, *advHost, session.Config{
 		PeerName:   *name,
 		PairingTTL: *ttl,
+		DestDir:    destDir,
+		AutoAccept: *autoAccept,
 	})
 	if err != nil {
 		return err
 	}
 	defer host.Close()
 
-	fmt.Printf("Listening on %s (TTL: %s)\n", host.Addr(), *ttl)
-	fmt.Printf("Share this invite code with your peer (shown once):\n\n  %s\n\n", host.InviteCode())
-	fmt.Println("Waiting for peer... Type /help for commands.")
+	inv := host.Invite()
+	addrs := transport.DetectLocalAddresses()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	var mapping *nat.Mapping
+	if *enableUPnP {
+		natCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		lease := *ttl
+		if lease < 30*time.Minute {
+			lease = 30 * time.Minute
+		}
+		m, mErr := nat.MapPort(natCtx, "UDP", addrs.LANIPv4, inv.Port, inv.Port, lease, "Knit P2P")
+		cancel()
+		if mErr != nil {
+			fmt.Printf("NAT port-forwarding unavailable: %v\n", mErr)
+		} else {
+			mapping = m
+			defer func() {
+				cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = mapping.Close(cctx)
+				ccancel()
+			}()
+			fmt.Printf("NAT mapping active (%s): UDP %d -> %s:%d\n", m.Method, m.ExternalPort, m.InternalIP, m.InternalPort)
+		}
+	}
+
+	var stunAddr *net.UDPAddr
+	if *enableSTUN {
+		var servers []string
+		if s := strings.TrimSpace(*stunServer); s != "" {
+			servers = []string{s}
+		}
+		stunCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ep, srv, sErr := nat.DiscoverPublicEndpoint(stunCtx, servers)
+		cancel()
+		if sErr != nil {
+			fmt.Printf("STUN discovery unavailable: %v\n", sErr)
+		} else {
+			stunAddr = ep
+			fmt.Printf("STUN (%s) discovered public endpoint: %s\n", srv, ep.String())
+		}
+	}
+
+	primaryCode := host.InviteCode()
+	fmt.Printf("Listening on %s (TTL: %s", host.Addr(), *ttl)
+	if *autoAccept {
+		fmt.Print(", auto-accept ON")
+	}
+	fmt.Println(")")
+	fmt.Printf("Share this invite code with your peer (shown once):\n\n  %s\n\n", primaryCode)
+
+	if addrs.PublicIPv6 != "" && addrs.PublicIPv6 != inv.Host {
+		v6Inv := inv
+		v6Inv.Host = addrs.PublicIPv6
+		if code, e := v6Inv.Encode(); e == nil {
+			fmt.Printf("Public IPv6 invite code (works across networks with IPv6):\n  %s\n\n", code)
+		}
+	}
+	if mapping != nil && mapping.ExternalIP != "" && mapping.ExternalIP != inv.Host {
+		extInv := inv
+		extInv.Host = mapping.ExternalIP
+		extInv.Port = mapping.ExternalPort
+		if code, e := extInv.Encode(); e == nil {
+			fmt.Printf("Public IPv4 invite code (%s):\n  %s\n\n", mapping.Method, code)
+		}
+	}
+	if stunAddr != nil && stunAddr.IP != nil {
+		stunInv := inv
+		stunInv.Host = stunAddr.IP.String()
+		if mapping != nil {
+			stunInv.Port = mapping.ExternalPort
+		}
+		if stunInv.Host != inv.Host && (mapping == nil || stunInv.Host != mapping.ExternalIP) {
+			if code, e := stunInv.Encode(); e == nil {
+				fmt.Printf("Public STUN invite code (requires open/forwarded UDP %d):\n  %s\n\n", stunInv.Port, code)
+			}
+		}
+	}
+
+	if !*noQR {
+		if rendered, qErr := qr.RenderTerminal(primaryCode); qErr == nil {
+			fmt.Println("Scan QR code (primary invite):")
+			fmt.Print(rendered)
+			fmt.Println()
+		}
+	}
+
+	if addrs.PublicIPv6 == "" && mapping == nil {
+		fmt.Println("Note: No public IPv6 or UPnP/NAT-PMP mapping active.")
+		fmt.Println("Works on same LAN/hotspot/VPN directly; for internet peers use --upnp, IPv6, or forward UDP", inv.Port)
+	}
+	fmt.Println("Waiting for peer... Type /help for commands.")
 
 	done := make(chan struct{})
 	go func() {
@@ -107,7 +220,11 @@ func runHost(args []string) error {
 			case <-ctx.Done():
 				return
 			case ev := <-host.Events():
+				recordHistoryEvent(destDir, ev)
 				printEvent(ev)
+				if ev.Type == session.EventDisconnected {
+					fmt.Println("Still listening — peer can reconnect with the same invite code to resume.")
+				}
 				if ev.Type == session.EventLocked || ev.Type == session.EventTTLExpired {
 					stop()
 					return
@@ -131,6 +248,9 @@ func runJoin(args []string) error {
 	token := fs.String("token", "", "one-time base32 token")
 	fp := fs.String("fp", "", "host TLS certificate SHA-256 fingerprint (base32)")
 	name := fs.String("name", defaultPeerName("client"), "display name shown to peer")
+	autoAccept := fs.Bool("auto-accept", false, "automatically accept incoming file transfers")
+	maxRetries := fs.Int("max-retries", 5, "automatic reconnect attempts on connection drop (0 disables)")
+	retryDelay := fs.Duration("retry-delay", 2*time.Second, "initial delay before reconnecting (exponential backoff up to 15s)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -149,39 +269,206 @@ func runJoin(args []string) error {
 		return err
 	}
 
+	destDir, _ := storage.DefaultDestDir()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	delay := *retryDelay
+	if delay <= 0 {
+		delay = 2 * time.Second
+	}
+	const maxBackoff = 15 * time.Second
 
-	fmt.Printf("Connecting to %s (pinned QUIC / TLS 1.3)...\n", inv.Addr())
-	ps, err := session.Join(dialCtx, inv, session.Config{PeerName: *name})
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			fmt.Printf("Reconnecting in %s (attempt %d/%d)...\n", delay, attempt, *maxRetries)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(delay):
+			}
+			delay *= 2
+			if delay > maxBackoff {
+				delay = maxBackoff
+			}
+		}
+
+		dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		fmt.Printf("Connecting to %s (QUIC / TLS 1.3)...\n", inv.Addr())
+		ps, jErr := session.Join(dialCtx, inv, session.Config{
+			PeerName:   *name,
+			DestDir:    destDir,
+			AutoAccept: *autoAccept,
+		})
+		cancel()
+		if jErr != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if isNonRetryableJoinErr(jErr) || attempt >= *maxRetries {
+				return jErr
+			}
+			fmt.Printf("Connection failed: %v\n", jErr)
+			continue
+		}
+
+		// Reset backoff after a successful connection.
+		delay = *retryDelay
+		if delay <= 0 {
+			delay = 2 * time.Second
+		}
+
+		dropped := make(chan struct{}, 1)
+		sessionCtx, cancelSession := context.WithCancel(ctx)
+		go func() {
+			for {
+				select {
+				case <-sessionCtx.Done():
+					return
+				case ev := <-ps.Events():
+					recordHistoryEvent(destDir, ev)
+					printEvent(ev)
+					if ev.Type == session.EventDisconnected {
+						select {
+						case dropped <- struct{}{}:
+						default:
+						}
+						cancelSession()
+						return
+					}
+				}
+			}
+		}()
+
+		userQuit := runREPLWithQuit(sessionCtx, func() (*session.PeerSession, bool) {
+			return ps, true
+		}, stop)
+		cancelSession()
+		_ = ps.Close()
+
+		if userQuit || ctx.Err() != nil {
+			return nil
+		}
+		select {
+		case <-dropped:
+			if attempt >= *maxRetries {
+				return fmt.Errorf("connection dropped and max retries (%d) reached", *maxRetries)
+			}
+			fmt.Println("Connection dropped — will attempt to reconnect...")
+		default:
+			return nil
+		}
+	}
+}
+
+func isNonRetryableJoinErr(err error) bool {
+	if errors.Is(err, session.ErrPairingLocked) || errors.Is(err, session.ErrPeerBusy) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "auth rejected") || strings.Contains(msg, "fingerprint mismatch")
+}
+
+func runClean(args []string) error {
+	fs := flag.NewFlagSet("clean", flag.ContinueOnError)
+	olderThan := fs.Duration("older-than", 24*time.Hour, "delete .knitpart/.knitmeta files older than this duration")
+	dryRun := fs.Bool("dry-run", false, "show what would be deleted without removing files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	destDir, err := storage.DefaultDestDir()
 	if err != nil {
 		return err
 	}
-	defer ps.Close()
-
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case ev := <-ps.Events():
-				printEvent(ev)
-				if ev.Type == session.EventDisconnected {
-					stop()
-					return
-				}
-			}
-		}
-	}()
-
-	runREPL(ctx, func() (*session.PeerSession, bool) {
-		return ps, true
-	}, stop)
-
+	res, err := storage.CleanStaging(destDir, *olderThan, *dryRun)
+	if err != nil {
+		return err
+	}
+	if res.FilesRemoved == 0 {
+		fmt.Printf("No stale staging files older than %s in %s/%s.\n", *olderThan, destDir, storage.StagingDirName)
+		return nil
+	}
+	verb := "Removed"
+	if *dryRun {
+		verb = "Would remove"
+	}
+	fmt.Printf("%s %d stale file(s) (%s) from %s/%s:\n", verb, res.FilesRemoved, formatBytes(res.BytesFreed), destDir, storage.StagingDirName)
+	for _, name := range res.Removed {
+		fmt.Printf("  - %s\n", name)
+	}
 	return nil
+}
+
+func runHistory(args []string) error {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	limit := fs.Int("limit", 20, "maximum number of recent entries to display")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	destDir, err := storage.DefaultDestDir()
+	if err != nil {
+		return err
+	}
+	entries, err := history.Load(destDir, *limit)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		fmt.Printf("No transfer history yet (%s).\n", history.Path(destDir))
+		return nil
+	}
+	for _, e := range entries {
+		sizeStr := ""
+		if e.TotalSize > 0 {
+			sizeStr = " (" + formatBytes(e.TotalSize) + ")"
+		}
+		fmt.Printf("[%s] %-9s %-3s %s%s peer=%q\n", e.Timestamp, e.Status, e.Direction, e.FileName, sizeStr, e.PeerName)
+	}
+	return nil
+}
+
+func recordHistoryEvent(destDir string, ev session.Event) {
+	switch ev.Type {
+	case session.EventTransferDone:
+		dir := "out"
+		if ev.FinalPath != "" {
+			dir = "in"
+		}
+		_ = history.Append(destDir, history.Entry{
+			Direction:  dir,
+			PeerName:   ev.PeerName,
+			TransferID: ev.TransferID,
+			FileName:   ev.FileName,
+			Kind:       ev.Kind,
+			TotalSize:  ev.TotalSize,
+			FinalPath:  ev.FinalPath,
+			Status:     "completed",
+		})
+	case session.EventTransferAborted:
+		status := "paused"
+		if ev.Rollback {
+			status = "aborted"
+		}
+		_ = history.Append(destDir, history.Entry{
+			Direction:  "in",
+			PeerName:   ev.PeerName,
+			TransferID: ev.TransferID,
+			FileName:   ev.FileName,
+			Status:     status,
+			Reason:     ev.Reason,
+		})
+	case session.EventTransferRejected:
+		_ = history.Append(destDir, history.Entry{
+			Direction:  "in",
+			PeerName:   ev.PeerName,
+			TransferID: ev.TransferID,
+			FileName:   ev.FileName,
+			Status:     "rejected",
+			Reason:     ev.Reason,
+		})
+	}
 }
 
 func runWeb(args []string) error {
@@ -217,6 +504,10 @@ func runWeb(args []string) error {
 }
 
 func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), stop func()) {
+	_ = runREPLWithQuit(ctx, getPeer, stop)
+}
+
+func runREPLWithQuit(ctx context.Context, getPeer func() (*session.PeerSession, bool), stop func()) bool {
 	inputCh := make(chan string)
 	go func() {
 		scanner := bufio.NewScanner(os.Stdin)
@@ -230,11 +521,11 @@ func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), s
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case line, ok := <-inputCh:
 			if !ok {
 				stop()
-				return
+				return true
 			}
 			line = strings.TrimSpace(line)
 			if line == "" {
@@ -259,7 +550,7 @@ func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), s
 
 			case line == "/quit":
 				stop()
-				return
+				return true
 
 			case line == "/status":
 				p, ok := getPeer()

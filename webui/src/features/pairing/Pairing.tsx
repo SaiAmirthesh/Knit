@@ -8,14 +8,18 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
   const [hostPort, setHostPort] = useState("9443");
   const [advHost, setAdvHost] = useState("");
   const [ttl, setTtl] = useState("10m");
+  const [enableUPnP, setEnableUPnP] = useState(false);
+  const [enableSTUN, setEnableSTUN] = useState(false);
+  const [hostAutoAccept, setHostAutoAccept] = useState(false);
 
   const [joinName, setJoinName] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  const [joinAutoAccept, setJoinAutoAccept] = useState(false);
   const [manualMode, setManualMode] = useState(false);
   const [manualAddr, setManualAddr] = useState("");
   const [manualToken, setManualToken] = useState("");
   const [manualFP, setManualFP] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string>("");
 
   const handleHost = (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,6 +30,9 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
         advertise_host: advHost.trim(),
         name: hostName.trim(),
         ttl: ttl.trim() || "10m",
+        upnp: enableUPnP,
+        stun: enableSTUN,
+        auto_accept: hostAutoAccept,
       });
       update(s);
     }, "Session ready — share the one-time code with the other device.");
@@ -49,19 +56,20 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
               token: manualToken.trim(),
               fp: manualFP.trim(),
               name: joinName.trim(),
+              auto_accept: joinAutoAccept,
             }
-          : { code: inviteCode.trim(), name: joinName.trim() }
+          : { code: inviteCode.trim(), name: joinName.trim(), auto_accept: joinAutoAccept }
       );
       update(s);
     }, "Connected privately to the other device.");
   };
 
-  const handleCopyInvite = async () => {
-    if (!snap.invite_code) return;
+  const handleCopyInvite = async (value: string, key = "primary") => {
+    if (!value) return;
     try {
-      await navigator.clipboard.writeText(snap.invite_code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(value);
+      setCopied(key);
+      setTimeout(() => setCopied(""), 1800);
     } catch {
       setError("Could not copy automatically — select the code and press Ctrl+C / Cmd+C.");
     }
@@ -84,10 +92,10 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={handleCopyInvite}
+              onClick={() => handleCopyInvite(snap.invite_code || "", "primary")}
               className="bg-white px-5 py-2.5 text-xs font-semibold uppercase tracking-wide text-black transition hover:bg-[#23f670]"
             >
-              {copied ? "Copied ✓" : "Copy Code"}
+              {copied === "primary" ? "Copied ✓" : "Copy Code"}
             </button>
             <button
               type="button"
@@ -103,6 +111,35 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
         <div className="mt-6 border border-[#23f670]/35 bg-black/60 p-4 font-mono text-xs leading-relaxed text-[#d4ff98] break-all select-all">
           {snap.invite_code}
         </div>
+
+        {snap.alt_invites && snap.alt_invites.length > 0 && (
+          <div className="mt-4 space-y-2">
+            {snap.alt_invites.map((alt) => (
+              <div
+                key={`${alt.label}-${alt.code}`}
+                className="flex flex-wrap items-center justify-between gap-2 border border-[#2b312b] bg-black/40 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-[#9da49d]">
+                    {alt.label}
+                  </p>
+                  <p className="truncate font-mono text-xs text-white select-all">{alt.code}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyInvite(alt.code, alt.label)}
+                  className="shrink-0 border border-[#353b35] px-3 py-1 font-mono text-[10px] uppercase tracking-wider text-[#b4bab4] transition hover:border-[#23f670] hover:text-[#23f670]"
+                >
+                  {copied === alt.label ? "Copied ✓" : "Copy"}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {snap.nat_status && (
+          <p className="mt-3 font-mono text-[11px] text-[#9da49d]">{snap.nat_status}</p>
+        )}
 
         <div className="mt-4 flex flex-wrap gap-6 font-mono text-[11px] uppercase tracking-wider text-[#9da49d]">
           <span>
@@ -175,6 +212,36 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
                 className="mt-1.5 w-full border border-[#2f342f] bg-[#101210] px-3.5 py-2.5 font-mono text-xs normal-case text-white outline-none transition placeholder:text-[#5b625b] focus:border-[#23f670]"
               />
             </label>
+
+            <div className="flex flex-wrap gap-x-5 gap-y-2 pt-1 text-xs text-[#c7ccc7]">
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={enableUPnP}
+                  onChange={(e) => setEnableUPnP(e.target.checked)}
+                  className="accent-[#23f670]"
+                />
+                <span>UPnP / NAT-PMP</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={enableSTUN}
+                  onChange={(e) => setEnableSTUN(e.target.checked)}
+                  className="accent-[#23f670]"
+                />
+                <span>STUN discovery</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={hostAutoAccept}
+                  onChange={(e) => setHostAutoAccept(e.target.checked)}
+                  className="accent-[#23f670]"
+                />
+                <span>Auto-accept files</span>
+              </label>
+            </div>
           </div>
         </div>
 
@@ -258,6 +325,16 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
                 />
               </div>
             )}
+
+            <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs text-[#c7ccc7]">
+              <input
+                type="checkbox"
+                checked={joinAutoAccept}
+                onChange={(e) => setJoinAutoAccept(e.target.checked)}
+                className="accent-[#23f670]"
+              />
+              <span>Auto-accept incoming files</span>
+            </label>
           </div>
         </div>
 
