@@ -51,10 +51,18 @@ export interface RoleRequestView {
   reason?: string;
 }
 
+export interface AltInvite {
+  label: string;
+  code: string;
+}
+
 export interface Snapshot {
   status: "disconnected" | "listening" | "connected";
   mode: "" | "host" | "join";
   invite_code?: string;
+  alt_invites: AltInvite[];
+  nat_status?: string;
+  auto_accept?: boolean;
   host_addr?: string;
   local_name?: string;
   peer_name?: string;

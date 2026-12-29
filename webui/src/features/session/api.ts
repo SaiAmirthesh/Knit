@@ -26,6 +26,10 @@ export const bridgeApi = {
     advertise_host?: string;
     name?: string;
     ttl?: string;
+    upnp?: boolean;
+    stun?: boolean;
+    stun_server?: string;
+    auto_accept?: boolean;
   }) =>
     apiRequest<Snapshot>("/api/host", {
       method: "POST",
@@ -37,6 +41,7 @@ export const bridgeApi = {
     token?: string;
     fp?: string;
     name?: string;
+    auto_accept?: boolean;
   }) =>
     apiRequest<Snapshot>("/api/join", {
       method: "POST",
