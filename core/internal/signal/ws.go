@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	wsGUID = "258EAFA5-E914-47DA-95AB-C9520D471D4F"
+	wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 	wsOpCont   byte = 0x0
 	wsOpText   byte = 0x1

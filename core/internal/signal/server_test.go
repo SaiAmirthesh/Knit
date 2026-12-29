@@ -3,6 +3,7 @@ package signal
 import (
 	"bufio"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -45,6 +46,13 @@ func dialTestWS(t *testing.T, baseURL string) *testWS {
 	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
 		conn.Close()
 		t.Fatalf("ws handshake failed: resp=%v err=%v", resp, err)
+	}
+	h := sha1.New()
+	_, _ = h.Write([]byte(key + wsGUID))
+	wantAccept := base64.StdEncoding.EncodeToString(h.Sum(nil))
+	if gotAccept := resp.Header.Get("Sec-WebSocket-Accept"); gotAccept != wantAccept {
+		conn.Close()
+		t.Fatalf("Sec-WebSocket-Accept mismatch: got %q want %q", gotAccept, wantAccept)
 	}
 	return &testWS{conn: conn, br: br}
 }
@@ -198,6 +206,12 @@ func TestSignalingPairRelayAndLimits(t *testing.T) {
 }
 
 func TestSignalingLockoutOnWrongCodes(t *testing.T) {
+	// Official RFC 6455 Section 1.3 handshake vector.
+	h := sha1.New()
+	_, _ = h.Write([]byte("dGhlIHNhbXBsZSBub25jZQ==" + wsGUID))
+	if got := base64.StdEncoding.EncodeToString(h.Sum(nil)); got != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
+		t.Fatalf("RFC 6455 accept vector mismatch: got %q", got)
+	}
 	srv := NewServer(Config{MaxFailAttempts: 5})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
