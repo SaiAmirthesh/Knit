@@ -6,7 +6,6 @@ import { extractRoomCode, type RTCSession } from "../rtc";
 export function Pairing({
   snap,
   busy,
-  serverOnline,
   autoAccept,
   setAutoAccept,
   createRoom,
@@ -204,7 +203,7 @@ export function Pairing({
 
               <button
                 type="submit"
-                disabled={busy || serverOnline === false}
+                disabled={busy}
                 className="w-full bg-white px-5 py-3.5 text-xs font-semibold uppercase tracking-wider text-black transition hover:bg-[#23f670] disabled:opacity-40"
               >
                 {busy ? "Creating..." : "Create Code ↗"}
@@ -256,7 +255,7 @@ export function Pairing({
 
               <button
                 type="submit"
-                disabled={busy || serverOnline === false}
+                disabled={busy}
                 className="w-full bg-[#23f670] px-5 py-3.5 text-xs font-semibold uppercase tracking-wider text-[#041407] transition hover:bg-white disabled:opacity-40"
               >
                 {busy ? "Connecting..." : "Join Session ↗"}

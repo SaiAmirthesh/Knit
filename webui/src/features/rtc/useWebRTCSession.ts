@@ -240,7 +240,7 @@ export function useWebRTCSession() {
         return;
       }
       const ctrl = new AbortController();
-      const timeout = window.setTimeout(() => ctrl.abort(), 8000);
+      const timeout = window.setTimeout(() => ctrl.abort(), 25000);
       try {
         const res = await fetch(`${httpBase}/health`, { signal: ctrl.signal });
         if (!disposed) setServerOnline(res.ok);
