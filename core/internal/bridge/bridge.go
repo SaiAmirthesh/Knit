@@ -23,6 +23,7 @@ import (
 	"Knit/internal/session"
 	"Knit/internal/storage"
 	"Knit/internal/transport"
+	"Knit/internal/webpeer"
 )
 
 const (
@@ -107,6 +108,10 @@ type Snapshot struct {
 	AltInvites         []AltInvite         `json:"alt_invites"`
 	NATStatus          string              `json:"nat_status,omitempty"`
 	AutoAccept         bool                `json:"auto_accept"`
+	PhoneURL           string              `json:"phone_url,omitempty"`
+	PhoneShortURL      string              `json:"phone_short_url,omitempty"`
+	PhoneQRSVG         string              `json:"phone_qr_svg,omitempty"`
+	PhoneConnected     bool                `json:"phone_connected"`
 	HostAddr           string              `json:"host_addr,omitempty"`
 	LocalName          string              `json:"local_name,omitempty"`
 	PeerName           string              `json:"peer_name,omitempty"`
@@ -126,15 +131,17 @@ type Snapshot struct {
 type Server struct {
 	destDir string
 
-	mu         sync.Mutex
-	host       *session.Host
-	client     *session.PeerSession
-	natMapping *nat.Mapping
-	stopEvents context.CancelFunc
-	state      Snapshot
-	uploadDirs map[string]string // transfer_id -> temp upload directory to remove after finish/abort
-	subs       map[chan []byte]struct{}
-	closed     bool
+	mu             sync.Mutex
+	host           *session.Host
+	client         *session.PeerSession
+	webPeer        *webpeer.Server
+	phoneConnected bool
+	natMapping     *nat.Mapping
+	stopEvents     context.CancelFunc
+	state          Snapshot
+	uploadDirs     map[string]string // transfer_id -> temp upload directory to remove after finish/abort
+	subs           map[chan []byte]struct{}
+	closed         bool
 
 	httpServer *http.Server
 	ln         net.Listener
@@ -383,10 +390,13 @@ func (s *Server) disconnectActive() {
 	stop := s.stopEvents
 	h := s.host
 	c := s.client
+	wp := s.webPeer
 	nm := s.natMapping
 	s.stopEvents = nil
 	s.host = nil
 	s.client = nil
+	s.webPeer = nil
+	s.phoneConnected = false
 	s.natMapping = nil
 	s.cleanupAllUploadsLocked()
 	s.state.Status = "disconnected"
@@ -395,6 +405,10 @@ func (s *Server) disconnectActive() {
 	s.state.AltInvites = []AltInvite{}
 	s.state.NATStatus = ""
 	s.state.AutoAccept = false
+	s.state.PhoneURL = ""
+	s.state.PhoneShortURL = ""
+	s.state.PhoneQRSVG = ""
+	s.state.PhoneConnected = false
 	s.state.HostAddr = ""
 	s.state.PeerName = ""
 	s.state.ConnID = ""
@@ -414,6 +428,9 @@ func (s *Server) disconnectActive() {
 	}
 	if h != nil {
 		_ = h.Close()
+	}
+	if wp != nil {
+		_ = wp.Close()
 	}
 	if nm != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -776,6 +793,7 @@ type hostReq struct {
 	STUN          bool   `json:"stun"`
 	STUNServer    string `json:"stun_server"`
 	AutoAccept    bool   `json:"auto_accept"`
+	EnablePhone   bool   `json:"enable_phone"`
 }
 
 func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
@@ -877,9 +895,112 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var wp *webpeer.Server
+	if req.EnablePhone && inv.Code != "" {
+		advIP := addrs.LANIPv4
+		if advIP == "" {
+			advIP = inv.Host
+		}
+		var wpErr error
+		wp, wpErr = webpeer.Start(webpeer.Config{
+			ListenAddr:    "0.0.0.0:0",
+			AdvertiseHost: advIP,
+			Code:          inv.Code,
+			HostName:      req.Name,
+			DestDir:       s.destDir,
+			TTL:           ttl,
+			Callbacks: webpeer.Callbacks{
+				OnPaired: func(peerName string) {
+					s.mu.Lock()
+					s.phoneConnected = true
+					s.state.PhoneConnected = true
+					s.state.Status = "connected"
+					s.state.PeerName = peerName
+					s.state.Role = string(role.Sender)
+					s.state.RoleState = string(role.StateIdle)
+					s.state.Messages = []MessageItem{}
+					s.appendLogLocked("info", fmt.Sprintf("Phone browser %q connected over LAN", peerName))
+					s.broadcastLocked()
+					s.mu.Unlock()
+				},
+				OnUnpaired: func(reason string) {
+					s.mu.Lock()
+					s.phoneConnected = false
+					s.state.PhoneConnected = false
+					if s.host != nil {
+						s.state.Status = "listening"
+					} else {
+						s.state.Status = "disconnected"
+					}
+					s.state.PeerName = ""
+					s.state.Role = ""
+					s.state.RoleState = ""
+					s.appendLogLocked("warn", "Phone disconnected: "+reason)
+					s.broadcastLocked()
+					s.mu.Unlock()
+				},
+				OnText: func(msgID, peerName, body string) {
+					s.mu.Lock()
+					s.state.Messages = append(s.state.Messages, MessageItem{
+						ID:        msgID,
+						Direction: "in",
+						PeerName:  peerName,
+						Body:      body,
+						Acked:     true,
+						Timestamp: time.Now().Format(time.RFC3339),
+					})
+					if len(s.state.Messages) > maxMessages {
+						s.state.Messages = s.state.Messages[len(s.state.Messages)-maxMessages:]
+					}
+					s.broadcastLocked()
+					s.mu.Unlock()
+				},
+				OnFileReceived: func(transferID, fileName, kind string, totalSize uint64, finalPath string) {
+					s.mu.Lock()
+					item := CompletedFileView{
+						TransferID: transferID,
+						Direction:  "in",
+						FileName:   fileName,
+						Kind:       kind,
+						TotalSize:  totalSize,
+						FinalPath:  finalPath,
+						Timestamp:  time.Now().Format(time.RFC3339),
+					}
+					if finalPath != "" && isImageFilename(filepath.Base(finalPath)) {
+						item.PreviewURL = "/api/preview?name=" + url.QueryEscape(filepath.Base(finalPath))
+					}
+					s.state.CompletedFiles = append([]CompletedFileView{item}, s.state.CompletedFiles...)
+					if len(s.state.CompletedFiles) > maxCompleted {
+						s.state.CompletedFiles = s.state.CompletedFiles[:maxCompleted]
+					}
+					_ = history.Append(s.destDir, history.Entry{
+						Direction:  "in",
+						PeerName:   s.state.PeerName,
+						TransferID: transferID,
+						FileName:   fileName,
+						Kind:       kind,
+						TotalSize:  totalSize,
+						FinalPath:  finalPath,
+						Status:     "completed",
+					})
+					s.appendLogLocked("info", fmt.Sprintf("Received %q from phone", fileName))
+					s.broadcastLocked()
+					s.mu.Unlock()
+				},
+			},
+		})
+		if wpErr != nil {
+			natNotes = append(natNotes, "Phone browser server failed: "+wpErr.Error())
+		} else {
+			natNotes = append(natNotes, "Phone browser ready at "+wp.ShortURL())
+		}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
 	s.host = h
+	s.webPeer = wp
+	s.phoneConnected = false
 	s.natMapping = mapping
 	s.stopEvents = cancel
 	s.state.Status = "listening"
@@ -888,6 +1009,16 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	s.state.AltInvites = altInvites
 	s.state.NATStatus = strings.Join(natNotes, " · ")
 	s.state.AutoAccept = req.AutoAccept
+	s.state.PhoneConnected = false
+	if wp != nil {
+		s.state.PhoneURL = wp.URL()
+		s.state.PhoneShortURL = wp.ShortURL()
+		s.state.PhoneQRSVG = wp.QRSVG()
+	} else {
+		s.state.PhoneURL = ""
+		s.state.PhoneShortURL = ""
+		s.state.PhoneQRSVG = ""
+	}
 	s.state.HostAddr = h.Addr()
 	s.state.LocalName = req.Name
 	s.state.Role = string(role.Sender)
@@ -1006,6 +1137,38 @@ func (s *Server) handleText(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	s.mu.Lock()
+	wp := s.webPeer
+	phoneOn := s.phoneConnected
+	s.mu.Unlock()
+	if phoneOn && wp != nil {
+		id, err := auth.GenerateID()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := wp.PushText(id, req.Body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.mu.Lock()
+		s.state.Messages = append(s.state.Messages, MessageItem{
+			ID:        id,
+			Direction: "out",
+			PeerName:  s.state.LocalName,
+			Body:      req.Body,
+			Acked:     true,
+			Timestamp: time.Now().Format(time.RFC3339),
+		})
+		if len(s.state.Messages) > maxMessages {
+			s.state.Messages = s.state.Messages[len(s.state.Messages)-maxMessages:]
+		}
+		s.broadcastLocked()
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]string{"msg_id": id})
+		return
+	}
+
 	p := s.activePeer()
 	if p == nil {
 		writeErr(w, http.StatusConflict, "not connected to a peer")
@@ -1036,12 +1199,17 @@ func (s *Server) handleText(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	wp := s.webPeer
+	phoneOn := s.phoneConnected
+	s.mu.Unlock()
+
 	p := s.activePeer()
-	if p == nil {
+	if !phoneOn && p == nil {
 		writeErr(w, http.StatusConflict, "not connected to a peer")
 		return
 	}
-	if p.Role() != role.Sender {
+	if !phoneOn && p.Role() != role.Sender {
 		writeErr(w, http.StatusForbidden, session.ErrRoleViolation.Error())
 		return
 	}
@@ -1103,6 +1271,55 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 	if tmpPath == "" {
 		writeErr(w, http.StatusBadRequest, "missing 'file' form field")
+		return
+	}
+
+	if phoneOn && wp != nil {
+		tid, err := auth.GenerateID()
+		if err != nil {
+			_ = os.RemoveAll(tmpDir)
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		kind := "file"
+		if isImageFilename(safeName) {
+			kind = "image"
+		}
+		sz, err := wp.PushFile(tid, safeName, kind, tmpPath)
+		if err != nil {
+			_ = os.RemoveAll(tmpDir)
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.mu.Lock()
+		s.uploadDirs[tid] = tmpDir
+		s.state.CompletedFiles = append([]CompletedFileView{{
+			TransferID: tid,
+			Direction:  "out",
+			FileName:   safeName,
+			Kind:       kind,
+			TotalSize:  sz,
+			Timestamp:  time.Now().Format(time.RFC3339),
+		}}, s.state.CompletedFiles...)
+		if len(s.state.CompletedFiles) > maxCompleted {
+			s.state.CompletedFiles = s.state.CompletedFiles[:maxCompleted]
+		}
+		_ = history.Append(s.destDir, history.Entry{
+			Direction:  "out",
+			PeerName:   s.state.PeerName,
+			TransferID: tid,
+			FileName:   safeName,
+			Kind:       kind,
+			TotalSize:  sz,
+			Status:     "completed",
+		})
+		s.appendLogLocked("info", fmt.Sprintf("Sent %q to phone", safeName))
+		s.broadcastLocked()
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]string{
+			"transfer_id": tid,
+			"file_name":   safeName,
+		})
 		return
 	}
 

@@ -95,6 +95,34 @@ func RenderTerminal(text string) (string, error) {
 	return m.RenderTerminal(), nil
 }
 
+// RenderSVG encodes text and returns a self-contained SVG QR code with a white quiet zone.
+func RenderSVG(text string) (string, error) {
+	m, err := Encode(text)
+	if err != nil {
+		return "", err
+	}
+	return m.RenderSVG(), nil
+}
+
+// RenderSVG renders m as a crisp, scalable SVG QR code with a 2-module white quiet zone.
+func (m *Matrix) RenderSVG() string {
+	const quiet = 2
+	total := m.Size + quiet*2
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" shape-rendering="crispEdges">`, total, total)
+	fmt.Fprintf(&b, `<rect width="%d" height="%d" fill="#ffffff"/>`, total, total)
+	b.WriteString(`<path fill="#070807" d="`)
+	for r := 0; r < m.Size; r++ {
+		for c := 0; c < m.Size; c++ {
+			if m.Modules[r][c] {
+				fmt.Fprintf(&b, "M%d %dh1v1h-1z", c+quiet, r+quiet)
+			}
+		}
+	}
+	b.WriteString(`"/></svg>`)
+	return b.String()
+}
+
 // RenderTerminal renders m as compact UTF-8 half-blocks with a quiet zone.
 func (m *Matrix) RenderTerminal() string {
 	const quiet = 2

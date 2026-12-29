@@ -49,6 +49,7 @@ export const bridgeApi = {
     stun?: boolean;
     stun_server?: string;
     auto_accept?: boolean;
+    enable_phone?: boolean;
   }) =>
     apiRequest<Snapshot>("/api/host", {
       method: "POST",

@@ -24,6 +24,7 @@ import (
 	"Knit/internal/session"
 	"Knit/internal/storage"
 	"Knit/internal/transport"
+	"Knit/internal/webpeer"
 )
 
 func main() {
@@ -71,7 +72,7 @@ func printUsage() {
 	fmt.Println("Knit - 1-to-1 encrypted peer-to-peer sharing (v0.2)")
 	fmt.Println()
 	fmt.Println("Usage:")
-	fmt.Println("  knit host [--bind 0.0.0.0] [--port 9443] [--host <ip>] [--ttl 10m] [--name <name>] [--upnp] [--stun] [--stun-server <addr>] [--auto-accept] [--no-qr]")
+	fmt.Println("  knit host [--bind 0.0.0.0] [--port 9443] [--host <ip>] [--ttl 10m] [--name <name>] [--upnp] [--stun] [--stun-server <addr>] [--auto-accept] [--phone] [--no-qr]")
 	fmt.Println("  knit join <code> [--name <name>] [--auto-accept] [--max-retries 5] [--retry-delay 2s]")
 	fmt.Println("  knit join --addr <ip:port> --token <token> --fp <fp> [--name <name>] [--auto-accept]")
 	fmt.Println("  knit web [--listen 127.0.0.1:8787] [--no-open]")
@@ -101,6 +102,7 @@ func runHost(args []string) error {
 	enableSTUN := fs.Bool("stun", false, "query STUN servers to discover public reflexive endpoint")
 	stunServer := fs.String("stun-server", "", "custom STUN server host:port (used with --stun)")
 	autoAccept := fs.Bool("auto-accept", false, "automatically accept incoming file transfers")
+	enablePhone := fs.Bool("phone", false, "start a local HTTP phone-browser QR endpoint on your Wi-Fi/hotspot")
 	noQR := fs.Bool("no-qr", false, "do not print QR code in the terminal")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -200,7 +202,60 @@ func runHost(args []string) error {
 		}
 	}
 
-	if !*noQR {
+	var wp *webpeer.Server
+	if *enablePhone && inv.Code != "" {
+		advIP := addrs.LANIPv4
+		if advIP == "" {
+			advIP = inv.Host
+		}
+		var wpErr error
+		wp, wpErr = webpeer.Start(webpeer.Config{
+			ListenAddr:    "0.0.0.0:0",
+			AdvertiseHost: advIP,
+			Code:          inv.Code,
+			HostName:      *name,
+			DestDir:       destDir,
+			TTL:           *ttl,
+			Callbacks: webpeer.Callbacks{
+				OnPaired: func(peerName string) {
+					fmt.Printf("[phone-connected] %q paired over LAN browser\n", peerName)
+				},
+				OnUnpaired: func(reason string) {
+					fmt.Printf("[phone-disconnected] %s\n", reason)
+				},
+				OnText: func(_, peerName, body string) {
+					fmt.Printf("[%s]: %s\n", peerName, body)
+				},
+				OnFileReceived: func(transferID, fileName, kind string, totalSize uint64, finalPath string) {
+					_ = history.Append(destDir, history.Entry{
+						Direction:  "in",
+						TransferID: transferID,
+						FileName:   fileName,
+						Kind:       kind,
+						TotalSize:  totalSize,
+						FinalPath:  finalPath,
+						Status:     "completed",
+					})
+					fmt.Printf("[phone-file] %q saved to %s (%s)\n", fileName, finalPath, formatBytes(totalSize))
+				},
+			},
+		})
+		if wpErr != nil {
+			fmt.Printf("Phone browser server unavailable: %v\n", wpErr)
+		} else {
+			defer wp.Close()
+			fmt.Printf("Phone browser sharing ready!\n  Open on phone: %s\n  Code: %s\n\n", wp.ShortURL(), inv.Code)
+			if !*noQR {
+				if rendered, qErr := qr.RenderTerminal(wp.URL()); qErr == nil {
+					fmt.Println("Scan this QR code with your phone camera (opens Safari/Chrome):")
+					fmt.Print(rendered)
+					fmt.Println()
+				}
+			}
+		}
+	}
+
+	if !*noQR && wp == nil {
 		if rendered, qErr := qr.RenderTerminal(primaryCode); qErr == nil {
 			fmt.Println("Scan QR code (primary invite):")
 			fmt.Print(rendered)
@@ -518,16 +573,46 @@ func runWeb(args []string) error {
 }
 
 func openBrowser(url string) {
-	var cmd *exec.Cmd
+	var candidates [][]string
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", url)
+		candidates = [][]string{{"open", url}}
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+		candidates = [][]string{{"rundll32", "url.dll,FileProtocolHandler", url}}
 	default:
-		cmd = exec.Command("xdg-open", url)
+		if isWSL() {
+			candidates = [][]string{
+				{"wslview", url},
+				{"cmd.exe", "/c", "start", "", url},
+				{"explorer.exe", url},
+				{"xdg-open", url},
+			}
+		} else {
+			candidates = [][]string{{"xdg-open", url}}
+		}
 	}
-	_ = cmd.Start()
+
+	for _, args := range candidates {
+		path, err := exec.LookPath(args[0])
+		if err != nil {
+			continue
+		}
+		if err := exec.Command(path, args[1:]...).Start(); err == nil {
+			return
+		}
+	}
+	fmt.Printf("Could not open browser automatically — open %s manually.\n", url)
+}
+
+func isWSL() bool {
+	if os.Getenv("WSL_DISTRO_NAME") != "" {
+		return true
+	}
+	data, err := os.ReadFile("/proc/sys/kernel/osrelease")
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(string(data)), "microsoft")
 }
 
 func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), stop func()) {

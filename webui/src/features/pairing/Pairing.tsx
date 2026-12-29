@@ -11,6 +11,7 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
   const [enableUPnP, setEnableUPnP] = useState(false);
   const [enableSTUN, setEnableSTUN] = useState(false);
   const [hostAutoAccept, setHostAutoAccept] = useState(false);
+  const [enablePhone, setEnablePhone] = useState(true);
 
   const [joinName, setJoinName] = useState("");
   const [inviteCode, setInviteCode] = useState("");
@@ -33,6 +34,7 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
         upnp: enableUPnP,
         stun: enableSTUN,
         auto_accept: hostAutoAccept,
+        enable_phone: enablePhone,
       });
       update(s);
     }, "Session ready — share the one-time code with the other device.");
@@ -111,6 +113,38 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
         <div className="mt-6 border border-[#23f670]/35 bg-black/60 p-4 font-mono text-xs leading-relaxed text-[#d4ff98] break-all select-all">
           {snap.invite_code}
         </div>
+
+        {snap.phone_short_url && snap.phone_qr_svg && (
+          <div className="mt-6 flex flex-col gap-5 border border-[#23f670]/40 bg-black/55 p-5 sm:flex-row sm:items-center">
+            <div className="shrink-0 self-start bg-white p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(snap.phone_qr_svg)}`}
+                alt="QR code to connect from your phone browser"
+                className="h-40 w-40"
+              />
+            </div>
+            <div className="min-w-0 space-y-2">
+              <p className="knit-eyebrow">[ Scan with phone camera ]</p>
+              <p className="text-sm leading-relaxed text-[#d9ded9]">
+                On the same Wi-Fi or hotspot, scan this QR code with your iPhone or Android camera
+                to open Knit directly in Safari or Chrome — no app install needed.
+              </p>
+              <p className="break-all font-mono text-xs text-white select-all">
+                {snap.phone_short_url}
+              </p>
+              {snap.phone_url && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyInvite(snap.phone_url || "", "phone")}
+                  className="border border-[#353b35] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-[#b4bab4] transition hover:border-[#23f670] hover:text-[#23f670]"
+                >
+                  {copied === "phone" ? "Copied ✓" : "Copy Phone Link"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {snap.alt_invites && snap.alt_invites.length > 0 && (
           <div className="mt-4 space-y-2">
@@ -240,6 +274,15 @@ export function Pairing({ snap, busy, bridgeOnline, update, setError, runAction 
                   className="accent-[#23f670]"
                 />
                 <span>Auto-accept files</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={enablePhone}
+                  onChange={(e) => setEnablePhone(e.target.checked)}
+                  className="accent-[#23f670]"
+                />
+                <span>Phone browser (QR)</span>
               </label>
             </div>
           </div>

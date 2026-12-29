@@ -8,6 +8,17 @@ export function RoleBar({ snap, busy, runAction }: Session) {
   const isSender = snap.role === "SENDER";
   const hasActiveOrPending = Boolean(snap.active_transfer || snap.pending_offer);
 
+  if (snap.phone_connected) {
+    return (
+      <section className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] bg-[#0c0e0c] px-6 py-4">
+        <div className="text-sm text-[#c7ccc7]">
+          <span className="knit-eyebrow mr-3">[ Phone connected (LAN) ]</span>
+          <span>Both your laptop and phone can send files, photos, and text anytime.</span>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <>
       <section className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] bg-[#0c0e0c] px-6 py-4">

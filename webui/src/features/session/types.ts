@@ -63,6 +63,10 @@ export interface Snapshot {
   alt_invites: AltInvite[];
   nat_status?: string;
   auto_accept?: boolean;
+  phone_url?: string;
+  phone_short_url?: string;
+  phone_qr_svg?: string;
+  phone_connected?: boolean;
   host_addr?: string;
   local_name?: string;
   peer_name?: string;
