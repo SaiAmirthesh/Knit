@@ -412,3 +412,54 @@ func (s *Staging) Rollback() error {
 	}
 	return metaErr
 }
+
+// CleanResult summarizes stale staging files removed from <destDir>/.knit/.
+type CleanResult struct {
+	FilesRemoved int
+	BytesFreed   uint64
+	Removed      []string
+}
+
+// CleanStaging removes stale .knitpart, .knitmeta, and .knitmeta.tmp files older than olderThan
+// from <destDir>/.knit/. Non-staging files such as history.jsonl are preserved.
+func CleanStaging(destDir string, olderThan time.Duration, dryRun bool) (CleanResult, error) {
+	var res CleanResult
+	stagingDir := filepath.Join(destDir, StagingDirName)
+	entries, err := os.ReadDir(stagingDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return res, nil
+	}
+	if err != nil {
+		return res, fmt.Errorf("storage: read staging dir %s: %w", stagingDir, err)
+	}
+
+	cutoff := time.Now().Add(-olderThan)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".knitpart") &&
+			!strings.HasSuffix(name, ".knitmeta") &&
+			!strings.HasSuffix(name, ".knitmeta.tmp") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return res, err
+		}
+		if olderThan > 0 && info.ModTime().After(cutoff) {
+			continue
+		}
+		fullPath := filepath.Join(stagingDir, name)
+		if !dryRun {
+			if err := os.Remove(fullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return res, err
+			}
+		}
+		res.FilesRemoved++
+		res.BytesFreed += uint64(info.Size())
+		res.Removed = append(res.Removed, name)
+	}
+	return res, nil
+}
