@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: knit-signal
+    runtime: docker
+    rootDir: core
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: ENABLE_RELAY
+        value: "true"
+      - key: ROOM_TTL
+        value: "15m"
+      - key: ALLOWED_ORIGINS
+        sync: false
