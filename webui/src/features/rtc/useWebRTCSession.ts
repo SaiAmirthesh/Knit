@@ -225,38 +225,81 @@ export function useWebRTCSession() {
     }));
   }, [cleanupPeer]);
 
-  // Continuous health check so the online/offline indicator stays accurate
-  // (including while a sleeping server wakes up).
+  // Check reachability via WebSocket directly (matches the real session transport
+  // and avoids privacy blockers like Brave Shields blocking cross-origin /health).
   useEffect(() => {
-    const { httpBase } = getSignalEndpoints();
+    const { wsUrl } = getSignalEndpoints();
     let disposed = false;
     let timer: number | undefined;
+    let probe: WebSocket | null = null;
 
-    async function check() {
+    function schedule(delayMs: number) {
       if (disposed) return;
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        setServerOnline(true);
-        timer = window.setTimeout(check, 20000);
-        return;
-      }
-      const ctrl = new AbortController();
-      const timeout = window.setTimeout(() => ctrl.abort(), 25000);
-      try {
-        const res = await fetch(`${httpBase}/health`, { signal: ctrl.signal });
-        if (!disposed) setServerOnline(res.ok);
-        timer = window.setTimeout(check, res.ok ? 25000 : 4000);
-      } catch {
-        if (!disposed) setServerOnline(false);
-        timer = window.setTimeout(check, 4000);
-      } finally {
-        window.clearTimeout(timeout);
-      }
+      timer = window.setTimeout(check, delayMs);
     }
 
-    void check();
+    function check() {
+      if (disposed) return;
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.OPEN ||
+          wsRef.current.readyState === WebSocket.CONNECTING)
+      ) {
+        if (wsRef.current.readyState === WebSocket.OPEN) setServerOnline(true);
+        schedule(30000);
+        return;
+      }
+
+      let settled = false;
+      const ws = new WebSocket(wsUrl);
+      probe = ws;
+      const timeout = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        if (!disposed) setServerOnline(false);
+        schedule(6000);
+      }, 25000);
+
+      ws.onopen = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        if (!disposed) setServerOnline(true);
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        schedule(60000);
+      };
+
+      ws.onerror = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        if (!disposed) setServerOnline(false);
+        schedule(6000);
+      };
+    }
+
+    check();
     return () => {
       disposed = true;
       window.clearTimeout(timer);
+      if (probe) {
+        probe.onopen = null;
+        probe.onerror = null;
+        try {
+          probe.close();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, []);
 
