@@ -9,8 +9,6 @@ export function TransferPanel({
   busy,
   runAction,
   sendFile,
-  acceptTransfer,
-  rejectTransfer,
   pauseTransfer,
   abortTransfer,
 }: RTCSession) {
@@ -45,39 +43,10 @@ export function TransferPanel({
 
   return (
     <div className="space-y-4">
-      {/* Incoming transfer offer */}
+      {/* Incoming offer handled inline in chat */}
       {snap.pending_offer && snap.pending_offer.direction === "in" && (
-        <div className="knit-glow-card border border-[#23f670]/50 p-5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="knit-eyebrow">[ Incoming item ]</span>
-            <span className="border border-white/15 px-2 py-0.5 font-mono text-[10px] uppercase text-neutral-200">
-              {snap.pending_offer.kind}
-            </span>
-          </div>
-          <p className="mt-3 truncate text-base font-medium text-white">
-            {snap.pending_offer.file_name}
-          </p>
-          <p className="mt-1 text-xs text-[#9da49d]">
-            {formatBytes(snap.pending_offer.total_size)} · {snap.pending_offer.total_chunks} parts
-          </p>
-          <div className="mt-4 flex gap-2">
-            <button
-              type="button"
-              onClick={() => runAction(() => acceptTransfer())}
-              disabled={busy}
-              className="flex-1 bg-[#23f670] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[#041407] transition hover:bg-white"
-            >
-              Accept
-            </button>
-            <button
-              type="button"
-              onClick={() => runAction(() => rejectTransfer("user_declined"))}
-              disabled={busy}
-              className="flex-1 border border-[#353b35] bg-black/40 px-3 py-2 text-xs font-medium uppercase tracking-wide text-neutral-200 transition hover:border-white/50"
-            >
-              Decline
-            </button>
-          </div>
+        <div className="border border-[#23f670]/40 bg-[#23f670]/10 px-4 py-3 text-xs text-[#d4ff98]">
+          Incoming {snap.pending_offer.kind} <strong className="text-white">{snap.pending_offer.file_name}</strong> — accept or decline in chat.
         </div>
       )}
 

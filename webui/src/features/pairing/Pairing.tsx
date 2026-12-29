@@ -61,7 +61,7 @@ export function Pairing({
 
   if (snap.status === "listening") {
     return (
-      <section className="knit-glow-card border-b border-[var(--line)] px-6 py-14 sm:px-10 sm:py-20">
+      <section className="knit-pairing-section knit-glow-card border-b border-[var(--line)] px-6 py-14 sm:px-10 sm:py-20">
         <div className="mx-auto max-w-xl">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
@@ -124,7 +124,7 @@ export function Pairing({
   }
 
   return (
-    <section className="border-b border-[var(--line)] px-6 py-16 sm:px-10 sm:py-24">
+    <section className="knit-pairing-section border-b border-[var(--line)] px-6 py-16 sm:px-10 sm:py-24">
       <div className="mx-auto max-w-md">
         {/* Slider toggle */}
         <div
@@ -169,7 +169,7 @@ export function Pairing({
         </div>
 
         {/* Conditionally rendered single form */}
-        <div className="mt-6 border border-[var(--line)] bg-[#0c0e0c] p-7 sm:p-9">
+        <div className="knit-pairing-card mt-6 border border-[var(--line)] bg-[#0c0e0c] p-7 sm:p-9">
           {mode === "start" ? (
             <form onSubmit={handleHost} className="space-y-6">
               <div>

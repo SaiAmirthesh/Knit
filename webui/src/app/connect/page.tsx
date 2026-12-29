@@ -26,9 +26,9 @@ export default function ConnectPage() {
 
   return (
     <>
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] px-6 py-5 sm:px-10">
+      <header className="knit-header flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] px-6 py-5 sm:px-10">
         <Brand />
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="knit-header-pills flex flex-wrap items-center gap-2.5">
           <span
             className="inline-flex items-center gap-2 border border-[#2c322c] px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-[#c9d0c9]"
             title="Service status"
