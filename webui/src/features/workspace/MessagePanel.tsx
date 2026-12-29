@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { formatTime } from "@/shared/format";
-import { bridgeApi, type Session } from "../session";
+import type { RTCSession } from "../rtc";
 
-export function MessagePanel({ snap, busy, runAction }: Session) {
+export function MessagePanel({ snap, busy, runAction, sendText }: RTCSession) {
   const [textDraft, setTextDraft] = useState("");
   const endRef = useRef<HTMLDivElement | null>(null);
   const isSender = snap.role === "SENDER";
@@ -18,7 +18,7 @@ export function MessagePanel({ snap, busy, runAction }: Session) {
     const body = textDraft.trim();
     if (!body) return;
     runAction(async () => {
-      await bridgeApi.sendText(body);
+      await sendText(body);
       setTextDraft("");
     });
   };

@@ -1,9 +1,9 @@
 "use client";
 
 import { formatTime } from "@/shared/format";
-import type { Session } from "../session";
+import type { RTCSession } from "../rtc";
 
-interface ActivityProps extends Session {
+interface ActivityProps extends RTCSession {
   open: boolean;
   onToggle: (open: boolean) => void;
 }

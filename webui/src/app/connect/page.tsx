@@ -3,22 +3,36 @@
 import { useState, useSyncExternalStore } from "react";
 import { Activity } from "@/features/activity";
 import { Pairing } from "@/features/pairing";
-import { BRIDGE_URL, bridgeApi, getBridgeDisplayUrl, useSession } from "@/features/session";
+import { getSignalEndpoints, useWebRTCSession } from "@/features/rtc";
 import { Workspace } from "@/features/workspace";
 import { Brand } from "@/shared/Brand";
 
+function getDisplaySignalUrl(): string {
+  return getSignalEndpoints().httpBase;
+}
+
 export default function ConnectPage() {
-  const session = useSession();
-  const { snap, busy, runAction, bridgeOnline, error, notice, setNotice, setError } = session;
+  const session = useWebRTCSession();
+  const { snap, busy, serverOnline, error, notice, disconnect, setNotice, setError } = session;
   const [activityOpen, setActivityOpen] = useState(false);
-  const bridgeDisplayUrl = useSyncExternalStore(
+
+  const signalDisplayUrl = useSyncExternalStore(
     () => () => {},
-    getBridgeDisplayUrl,
-    () => BRIDGE_URL
+    getDisplaySignalUrl,
+    () => "https://..."
   );
 
   const idle = snap.status === "disconnected";
   const connected = snap.status === "connected";
+
+  const transportLabel =
+    snap.transport_mode === "p2p"
+      ? "P2P Direct"
+      : snap.transport_mode === "relay"
+        ? "E2E Relay"
+        : snap.transport_mode === "connecting"
+          ? "Connecting..."
+          : "";
 
   return (
     <>
@@ -42,6 +56,20 @@ export default function ConnectPage() {
                 : snap.peer_name || "Connected"}
           </span>
 
+          {connected && transportLabel && (
+            <span
+              className={`border px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider ${
+                snap.transport_mode === "p2p"
+                  ? "border-[#23f670]/45 bg-[#23f670]/10 text-[#23f670]"
+                  : snap.transport_mode === "relay"
+                    ? "border-amber-400/45 bg-amber-500/10 text-amber-200"
+                    : "border-[#353b35] text-[#9da49d]"
+              }`}
+            >
+              {transportLabel}
+            </span>
+          )}
+
           {snap.role && (
             <span className="border border-[#23f670]/45 bg-[#23f670]/10 px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[#23f670]">
               {snap.role}
@@ -60,7 +88,7 @@ export default function ConnectPage() {
             <button
               type="button"
               disabled={busy}
-              onClick={() => runAction(() => bridgeApi.disconnect())}
+              onClick={disconnect}
               className="border border-[#353b35] px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-white transition hover:border-rose-400/60 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-40"
             >
               Disconnect
@@ -75,24 +103,21 @@ export default function ConnectPage() {
         <span>
           <span
             className={`mr-2 inline-block h-1.5 w-1.5 ${
-              bridgeOnline ? "bg-[#23f670]" : bridgeOnline === false ? "bg-rose-400" : "bg-[#6f776f]"
+              serverOnline ? "bg-[#23f670]" : serverOnline === false ? "bg-rose-400" : "bg-[#6f776f]"
             }`}
           />
-          {bridgeOnline === null
-            ? "Checking local Knit helper..."
-            : bridgeOnline
-              ? "Local Knit helper online"
-              : "Local Knit helper offline"}
-          <span className="ml-2 text-[#6f776f]">({bridgeDisplayUrl})</span>
+          {serverOnline === null
+            ? "Checking Knit signaling server..."
+            : serverOnline
+              ? "Signaling server online · Browser-to-browser"
+              : "Signaling server offline"}
+          <span className="ml-2 text-[#6f776f]">({signalDisplayUrl})</span>
         </span>
-        {bridgeOnline === false && (
-          <span className="normal-case text-[#d4ff98]">
-            Run in terminal:{" "}
-            <code className="border border-[#23f670]/40 bg-black/50 px-2 py-0.5 text-[#23f670]">
-              cd core &amp;&amp; go run ./cmd/Knit web
-            </code>
-          </span>
-        )}
+        <span className="normal-case text-[#9da49d]">
+          {serverOnline === false
+            ? "Run locally: cd core && go run ./cmd/server"
+            : "No downloads needed — works on phone & desktop"}
+        </span>
       </div>
 
       {error && (

@@ -1,11 +1,11 @@
 "use client";
 
-import type { Session } from "../session";
+import type { RTCSession } from "../rtc";
 import { MessagePanel } from "./MessagePanel";
 import { RoleBar } from "./RoleBar";
 import { TransferPanel } from "./TransferPanel";
 
-export function Workspace(session: Session) {
+export function Workspace(session: RTCSession) {
   return (
     <div className="border-b border-[var(--line)]">
       <RoleBar {...session} />

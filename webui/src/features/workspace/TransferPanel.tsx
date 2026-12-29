@@ -2,9 +2,18 @@
 
 import { useRef, useState } from "react";
 import { formatBytes, formatSpeed } from "@/shared/format";
-import { bridgeApi, type Session } from "../session";
+import type { RTCSession } from "../rtc";
 
-export function TransferPanel({ snap, busy, runAction }: Session) {
+export function TransferPanel({
+  snap,
+  busy,
+  runAction,
+  sendFile,
+  acceptTransfer,
+  rejectTransfer,
+  pauseTransfer,
+  abortTransfer,
+}: RTCSession) {
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -23,7 +32,7 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
   const handleFileChosen = (file: File | undefined) => {
     if (!file) return;
     runAction(async () => {
-      await bridgeApi.sendFile(file);
+      await sendFile(file);
     }, `Sent offer for “${file.name}”. Waiting for the other device to accept.`);
   };
 
@@ -40,9 +49,7 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
       {snap.pending_offer && snap.pending_offer.direction === "in" && (
         <div className="knit-glow-card border border-[#23f670]/50 p-5">
           <div className="flex items-center justify-between gap-2">
-            <span className="knit-eyebrow">
-              [ {snap.pending_offer.resume ? "Pick up where you left off" : "Incoming item"} ]
-            </span>
+            <span className="knit-eyebrow">[ Incoming item ]</span>
             <span className="border border-white/15 px-2 py-0.5 font-mono text-[10px] uppercase text-neutral-200">
               {snap.pending_offer.kind}
             </span>
@@ -52,22 +59,19 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
           </p>
           <p className="mt-1 text-xs text-[#9da49d]">
             {formatBytes(snap.pending_offer.total_size)} · {snap.pending_offer.total_chunks} parts
-            {snap.pending_offer.resume
-              ? ` (${snap.pending_offer.chunks_done} already saved)`
-              : ""}
           </p>
           <div className="mt-4 flex gap-2">
             <button
               type="button"
-              onClick={() => runAction(() => bridgeApi.acceptTransfer())}
+              onClick={() => runAction(() => acceptTransfer())}
               disabled={busy}
               className="flex-1 bg-[#23f670] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[#041407] transition hover:bg-white"
             >
-              Accept &amp; Save
+              Accept
             </button>
             <button
               type="button"
-              onClick={() => runAction(() => bridgeApi.rejectTransfer("user_declined"))}
+              onClick={() => runAction(() => rejectTransfer("user_declined"))}
               disabled={busy}
               className="flex-1 border border-[#353b35] bg-black/40 px-3 py-2 text-xs font-medium uppercase tracking-wide text-neutral-200 transition hover:border-white/50"
             >
@@ -89,7 +93,7 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
           </p>
           <button
             type="button"
-            onClick={() => runAction(() => bridgeApi.abortTransfer())}
+            onClick={() => runAction(() => abortTransfer())}
             disabled={busy}
             className="mt-4 border border-rose-400/40 bg-rose-500/10 px-3.5 py-1.5 text-xs font-medium uppercase tracking-wide text-rose-200 transition hover:bg-rose-500/20"
           >
@@ -103,7 +107,7 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
         <div className="knit-glow-card border border-[#23f670]/45 p-5">
           <div className="flex items-center justify-between gap-2">
             <span className="knit-eyebrow">
-              [ {snap.active_transfer.direction === "out" ? "Sending now" : "Saving now"} ]
+              [ {snap.active_transfer.direction === "out" ? "Sending now" : "Receiving now"} ]
             </span>
             <span className="font-mono text-xs text-[#d4ff98]">
               {formatSpeed(snap.active_transfer.bytes_per_sec)}
@@ -127,7 +131,7 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
           <div className="mt-4 flex gap-2">
             <button
               type="button"
-              onClick={() => runAction(() => bridgeApi.pauseTransfer())}
+              onClick={() => runAction(() => pauseTransfer())}
               disabled={busy}
               className="flex-1 border border-[#353b35] bg-black/40 px-3 py-2 text-xs font-medium uppercase tracking-wide text-neutral-100 transition hover:border-[#23f670] hover:text-[#23f670]"
             >
@@ -135,11 +139,11 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
             </button>
             <button
               type="button"
-              onClick={() => runAction(() => bridgeApi.abortTransfer())}
+              onClick={() => runAction(() => abortTransfer())}
               disabled={busy}
               className="flex-1 border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-xs font-medium uppercase tracking-wide text-rose-200 transition hover:bg-rose-500/20"
             >
-              Cancel &amp; Clean Up
+              Cancel
             </button>
           </div>
         </div>
@@ -175,7 +179,7 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
           {isSender ? "Drop a file or photo here" : "Switch to sender to share a file"}
         </p>
         <p className="mt-1 text-xs text-[#9da49d]">
-          Large files split automatically and resume if interrupted.
+          Sent directly browser-to-browser with E2E encryption.
         </p>
         <button
           type="button"
@@ -204,16 +208,25 @@ export function TransferPanel({ snap, busy, runAction }: Session) {
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="truncate font-medium text-white">{item.file_name}</span>
                   <span className="shrink-0 font-mono text-[11px] text-[#9da49d]">
-                    {item.direction === "out" ? "Sent" : "Saved"} · {formatBytes(item.total_size)}
+                    {item.direction === "out" ? "Sent" : "Received"} · {formatBytes(item.total_size)}
                   </span>
                 </div>
                 {item.preview_url && (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    src={bridgeApi.previewUrl(item.preview_url)}
+                    src={item.preview_url}
                     alt={item.file_name}
                     className="mt-2.5 max-h-44 w-full border border-[var(--line)] object-cover"
                   />
+                )}
+                {item.download_url && (
+                  <a
+                    href={item.download_url}
+                    download={item.file_name}
+                    className="mt-2.5 inline-flex items-center bg-[#23f670] px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#041407] transition hover:bg-white"
+                  >
+                    Save / Download
+                  </a>
                 )}
               </li>
             ))}
