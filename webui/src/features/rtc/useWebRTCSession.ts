@@ -988,9 +988,6 @@ export function useWebRTCSession() {
 
   const sendText = useCallback(
     async (body: string) => {
-      if (roleRef.current !== "SENDER") {
-        throw new Error("Ask for the sender turn before sending messages.");
-      }
       const id = makeId();
       await sendCtrl({ t: "text", id, body });
       setSnap((prev) => ({

@@ -45,7 +45,7 @@ This document defines the testable functional, non-functional, security, and pro
 - **FR-23 (Swap Guard):** Role-swap buttons MUST be disabled while a transfer is active or pending.
 
 ### 2.4 Text & File Transfers
-- **FR-30 (Quick Text):** `SENDER` MUST be able to send UTF-8 text messages (`t: "text"`) and receive delivery acknowledgements (`t: "text_ack"`).
+- **FR-30 (Quick Text — Full-Duplex):** Either peer MUST be able to send UTF-8 text messages (`t: "text"`) anytime (regardless of `SENDER`/`RECEIVER` role) and receive delivery acknowledgements (`t: "text_ack"`).
 - **FR-31 (Chunked Files & Photos):** `SENDER` MUST send an upfront `file_offer` (`id`, `file_name`, `kind`, `mime_type`, `total_size`, `total_chunks`) before streaming **64 KiB** binary chunks (`[4B uint32be index][chunk bytes]`).
 - **FR-32 (Receiver Consent & Auto-Accept):** `RECEIVER` MUST be able to accept (`file_accept`) or decline (`file_reject`) incoming offers, or enable **Auto-accept incoming files**.
 - **FR-33 (Backpressure & Progress):** Outgoing WebRTC transfers MUST apply DataChannel backpressure (`bufferedAmountLowThreshold = 256 KiB`). Both sides MUST display live chunk count, percentage, and speed (MB/s).

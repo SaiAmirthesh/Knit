@@ -24,9 +24,9 @@ export function RoleBar({
             [ {isSender ? "Your turn to send" : "Listening for files"} ]
           </span>
           {isSender ? (
-            <span>You can send files, images, and text right now.</span>
+            <span>Chat anytime. You have the turn to send files.</span>
           ) : (
-            <span>Accept incoming files or ask the other person to hand over sending.</span>
+            <span>Chat anytime. Ask to send when you want to share a file.</span>
           )}
           {snap.role_state && snap.role_state !== "IDLE" && (
             <span className="ml-2 border border-[#23f670]/40 bg-[#23f670]/10 px-2 py-0.5 font-mono text-[10px] uppercase text-[#23f670]">

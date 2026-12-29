@@ -98,9 +98,9 @@ Only one device is `SENDER` at a time to keep transfers tidy:
 - `RECEIVER` can click **Ask to Send ⇄** (with an optional short note) to request a turn.
 - Swapping turns happens over the **same live connection** — no reconnecting needed.
 
-### Quick text messages
-- Text messages travel over the same live channel as JSON control frames, with delivery acknowledgements (`✓ Received`).
-- Messages arrive instantly alongside file transfers.
+### Quick text messages (full-duplex)
+- Both devices can send and receive text messages anytime — even while a file is transferring — with delivery acknowledgements (`✓ Received`).
+- Turn-taking (`Let Them Send ⇄` / `Ask to Send ⇄`) only applies to **file transfers**.
 
 ---
 

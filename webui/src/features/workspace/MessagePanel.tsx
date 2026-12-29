@@ -4,23 +4,30 @@ import { useEffect, useRef, useState } from "react";
 import { formatTime } from "@/shared/format";
 import type { RTCSession } from "../rtc";
 
-export function MessagePanel({ snap, busy, runAction, sendText }: RTCSession) {
+export function MessagePanel({ snap, sendText, setError }: RTCSession) {
   const [textDraft, setTextDraft] = useState("");
+  const [sending, setSending] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
-  const isSender = snap.role === "SENDER";
+  const ready = snap.transport_mode === "p2p" || snap.transport_mode === "relay";
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [snap.messages.length]);
 
-  const handleSendText = (e: React.FormEvent) => {
+  const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
     const body = textDraft.trim();
-    if (!body) return;
-    runAction(async () => {
+    if (!body || !ready || sending) return;
+    setError("");
+    setSending(true);
+    try {
       await sendText(body);
       setTextDraft("");
-    });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not send message.");
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -74,17 +81,15 @@ export function MessagePanel({ snap, busy, runAction, sendText }: RTCSession) {
           <input
             value={textDraft}
             onChange={(e) => setTextDraft(e.target.value)}
-            disabled={!isSender || busy}
+            disabled={!ready || sending}
             placeholder={
-              isSender
-                ? "Type a note or paste a link..."
-                : "Ask for a turn to send to write messages"
+              ready ? "Type a note or paste a link..." : "Connecting..."
             }
             className="flex-1 border border-[#2f342f] bg-[#101210] px-3.5 py-2.5 text-sm text-white outline-none placeholder:text-[#5b625b] focus:border-[#23f670] disabled:opacity-50"
           />
           <button
             type="submit"
-            disabled={!isSender || busy || !textDraft.trim()}
+            disabled={!ready || sending || !textDraft.trim()}
             className="bg-[#23f670] px-5 py-2.5 text-xs font-semibold uppercase tracking-wide text-[#041407] transition hover:bg-white disabled:opacity-40"
           >
             Send
