@@ -265,7 +265,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	ip := clientIP(r)
 	var currentRoom *room
-	var isHost bool
 
 	defer func() {
 		if currentRoom != nil {
@@ -329,7 +328,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			currentRoom = rObj
-			isHost = true
 			_ = sendJSON(ws, map[string]any{
 				"type":    "created",
 				"code":    rObj.code,
@@ -348,7 +346,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			currentRoom = rObj
-			isHost = false
 			guestName := sanitizeName(msg.Name, "Guest")
 			_ = sendJSON(rObj.host.ws, map[string]any{
 				"type":      "peer_joined",
@@ -389,7 +386,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 		case "leave":
 			if currentRoom != nil {
-				_ = isHost
 				s.detachPeer(currentRoom, ws)
 				currentRoom = nil
 			}

@@ -1,20 +1,20 @@
 # Knit
 
-Private, server-less **1-to-1** sharing for files, photos, and text—encrypted, resumable, and saved straight to your `Downloads/Knit` folder.
+Private **1-to-1** sharing for files, photos, and quick notes — straight in your browser with no downloads, no accounts, and no cloud storage.
 
-Knit connects **exactly two devices** directly using a one-time invite code, with no cloud server, no account, and no upload limits. Either device can hand off or request a turn to send without reconnecting.
+Knit pairs **exactly two devices** using a one-time 7-character code or QR scan. Files flow directly browser-to-browser via **WebRTC DataChannel**, with an automatic **end-to-end encrypted WebSocket relay** fallback (ECDH P-256 + AES-256-GCM) when strict networks block direct connections.
 
 ---
 
 ## Features
 
-- **Strictly 2 devices max** — once the second device joins, any extra connection attempt is immediately rejected.
-- **One-time invite code** — `knit://<host>:<port>#<7-char-ascii-code>` over **QUIC (UDP + TLS 1.3)** with certificate-bound HMAC-SHA256 challenge-response auth and **5-attempt lockout**.
-- **Large files, resumable** — files and images stream as **1 MiB** raw binary chunks (zero encoding bloat) with per-chunk CRC32 and full-file SHA-256 verification. Interrupted transfers resume automatically instead of restarting from 0%.
-- **Safe staging & rollback** — incoming data writes to `Downloads/Knit/.knit/` and moves atomically into `Downloads/Knit/` only after verification. Aborting/rolling back deletes temporary files cleanly.
-- **Turn-taking role swap** — send voluntarily (`Let Them Send` / `/handoff`) or ask for a turn (`Ask to Send` / `/request-send`) over the same live connection.
-- **Quick text alongside files** — control and text frames interleave between file chunks so large uploads never stall messages or aborts.
-- **Go core + Next.js / Bun UI** — Go 1.22 backend (`core/`, using `quic-go` for QUIC transport) paired with a local Next.js + Tailwind v4 frontend (`webui/`).
+- **Zero installs** — works in any modern phone or desktop browser (iOS, Android, macOS, Windows, Linux).
+- **Strictly 2 devices max** — once the second device joins, the room locks automatically.
+- **One-time code & QR pairing** — 7-character printable ASCII code with 5-attempt lockout and automatic room expiration.
+- **Direct & encrypted** — WebRTC P2P first, seamless AES-256-GCM encrypted relay fallback if needed.
+- **Two-way turns** — hand over or request sending anytime without reconnecting.
+- **Files, photos & quick notes** — live transfer progress, inline image previews, one-tap download, and instant text messages.
+- **Zero external Go dependencies** — pure Go standard library signaling/relay server.
 
 ---
 
@@ -22,119 +22,67 @@ Knit connects **exactly two devices** directly using a one-time invite code, wit
 
 ```text
 Knit/
-├── core/               # Go 1.22 engine, CLI (host / join / web), and localhost HTTP+SSE bridge
-├── webui/              # Next.js 16 + React 19 + Tailwind v4 UI (managed with Bun)
-├── mobile/             # Reserved for future mobile client
-├── docs/               # PRD.md, SRS.md, ARCH.md, PLAN.md, GUIDE.md
-├── Makefile            # Setup, dev, build, test, and clean shortcuts
-└── LICENSE             # MIT License
+├── core/
+│   ├── cmd/server/         # Deployable WebSocket signaling & E2E relay server
+│   ├── internal/
+│   │   ├── auth/           # 7-character code generator & validation
+│   │   ├── qr/             # Pure-Go SVG QR code generator
+│   │   └── signal/         # RFC 6455 WebSocket server, room matchmaking, lockout & relay
+│   └── Dockerfile          # Minimal container image (Render / Railway / VPS)
+├── webui/                  # Next.js 16 + React 19 + Tailwind v4 frontend (managed with Bun)
+├── render.yaml             # Render Blueprint config for core/
+├── Makefile                # Local dev, build, test, and check shortcuts
+└── LICENSE                 # MIT License
 ```
-
-> **Note:** All received files always save directly to `~/Downloads/Knit` (Windows: `%USERPROFILE%\Downloads\Knit`).
 
 ---
 
-## Prerequisites
+## Local Development
 
-- **Go** `1.22+` (for `core/`)
-- **Bun** `1.x` (for `webui/`)
-- **make** (optional, for shortcut commands below)
-
----
-
-## Setup
-
-### Using Make (recommended)
+**Prerequisites:** Go `1.22+` and Bun `1.x`.
 
 ```bash
-make setup
-```
-
-### Manual Setup
-
-```bash
-# Backend (Go core)
-cd core && go mod download && go vet ./...
-
-# Frontend (Next.js + Bun)
+# Install frontend dependencies
 cd webui && bun install
-```
 
----
-
-## Running Knit
-
-### Option 1: Web UI (Recommended)
-
-Start the local Go bridge and the Next.js UI in two terminals:
-
-```bash
-# Terminal 1 — Local Go bridge (binds strictly to 127.0.0.1:8787)
+# Terminal 1 — Go signaling & relay server (http://127.0.0.1:8080)
 make dev-backend
-# or: cd core && go run ./cmd/Knit web
+# or: cd core && go run ./cmd/server
 
-# Terminal 2 — Next.js UI via Bun (http://localhost:3000)
+# Terminal 2 — Next.js UI (http://localhost:3000)
 make dev-frontend
 # or: cd webui && bun run dev
 ```
 
-Open **http://localhost:3000**, click **Start Sharing**, then either **Start a session** (Host) or **Join a session** (Client).
-
-> **Testing two peers on the same machine:** run a second bridge on another port (`cd core && go run ./cmd/Knit web --listen 127.0.0.1:8788`) and a second UI pointing at it (`cd webui && NEXT_PUBLIC_BRIDGE_URL=http://127.0.0.1:8788 bun run dev -- --port 3001`), or pair the browser with the CLI below.
-
-### Option 2: Terminal CLI
-
-```bash
-# Terminal 1 — Host (initial SENDER)
-cd core && go run ./cmd/Knit host --host 127.0.0.1 --port 9443
-
-# Terminal 2 — Client (initial RECEIVER)
-cd core && go run ./cmd/Knit join '<invite-code-printed-by-host>'
-```
-
-**CLI Commands:**
-
-| Command | Role | Description |
-| --- | --- | --- |
-| `/text <message>` | `SENDER` | Send a UTF-8 text message |
-| `/send <path>` | `SENDER` | Offer a file or image for chunked transfer |
-| `/accept` / `/reject [reason]` | `RECEIVER` | Accept or decline an incoming transfer |
-| `/pause` | Both | Pause active transfer (keeps partial data for resume) |
-| `/abort` | Both | Cancel and roll back (deletes partial staging files) |
-| `/handoff` | `SENDER` | Hand off the `SENDER` role to the peer |
-| `/request-send [reason]` | `RECEIVER` | Ask to become the `SENDER` |
-| `/accept-role` / `/deny-role [reason]` | `SENDER` | Approve or deny a pending role request |
-| `/status` | Both | Show connection status, peer name, and role |
-| `/quit` | Both | Close session and exit |
+Open `http://localhost:3000/connect` in two browser tabs to test pairing and transfers.
 
 ---
 
-## Testing & Building
+## Deployment
+
+### Backend (`core/`) → Render
+- Deploy with [render.yaml](render.yaml) (or a Docker Web Service with Root Directory `core`).
+- Health check path: `/health`
+- Environment variables:
+  - `PORT` = `8080`
+  - `ENABLE_RELAY` = `true`
+  - `ROOM_TTL` = `15m`
+  - `ALLOWED_ORIGINS` = `https://your-app.vercel.app` *(exact origin, comma-separated for multiple)*
+  - *(Optional TURN)* `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL`
+
+### Frontend (`webui/`) → Vercel
+- Root Directory: `webui`
+- Environment variable: `NEXT_PUBLIC_SIGNAL_URL` = `https://your-render-service.onrender.com`
+
+---
+
+## Checks
 
 ```bash
-make check         # Run all CI pipeline checks locally (fmt, vet, test, build, cross-compile, typecheck)
+make check         # Run all backend & frontend checks (fmt, vet, test, build, tsc, lint)
 make test          # Run Go tests with race detector
-make vet           # Run go vet on core/
-make typecheck     # Run TypeScript typecheck on webui/
-make build         # Build core binary (core/bin/knit) and Next.js production bundle
-make clean         # Remove build artifacts (core/bin, webui/.next)
+make clean         # Remove build artifacts
 ```
-
----
-
-## Networking Note (v0.1)
-
-Knit v0.1 uses direct **QUIC (UDP `IP:Port`)** connections with zero central servers. It works out-of-the-box on the **same Wi-Fi/LAN**, **IPv6**, **overlay VPNs** (Tailscale, WireGuard, ZeroTier), **public IPs**, or **port-forwarded home routers** (forward UDP). Automatic NAT/CGNAT traversal (UPnP/NAT-PMP, STUN, hole-punching) is planned for future iterations.
-
----
-
-## Documentation
-
-- [docs/GUIDE.md](docs/GUIDE.md) — Complete technical deep dive (protocols, wire layout, packet flows, tradeoffs)
-- [docs/PRD.md](docs/PRD.md) — Product requirements & roadmap
-- [docs/SRS.md](docs/SRS.md) — Software & security requirements
-- [docs/ARCH.md](docs/ARCH.md) — Architecture & state machines
-- [docs/PLAN.md](docs/PLAN.md) — Incremental implementation plan
 
 ---
 
