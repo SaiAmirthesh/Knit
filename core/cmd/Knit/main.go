@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -72,7 +74,7 @@ func printUsage() {
 	fmt.Println("  knit host [--bind 0.0.0.0] [--port 9443] [--host <ip>] [--ttl 10m] [--name <name>] [--upnp] [--stun] [--stun-server <addr>] [--auto-accept] [--no-qr]")
 	fmt.Println("  knit join <code> [--name <name>] [--auto-accept] [--max-retries 5] [--retry-delay 2s]")
 	fmt.Println("  knit join --addr <ip:port> --token <token> --fp <fp> [--name <name>] [--auto-accept]")
-	fmt.Println("  knit web [--listen 127.0.0.1:8787]")
+	fmt.Println("  knit web [--listen 127.0.0.1:8787] [--no-open]")
 	fmt.Println("  knit clean [--older-than 24h] [--dry-run]")
 	fmt.Println("  knit history [--limit 20]")
 	if dir, err := storage.DefaultDestDir(); err == nil {
@@ -474,6 +476,7 @@ func recordHistoryEvent(destDir string, ev session.Event) {
 func runWeb(args []string) error {
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
 	listen := fs.String("listen", bridge.DefaultListenAddr, "loopback HTTP address for local web UI bridge")
+	noOpen := fs.Bool("no-open", false, "do not automatically open the web UI in a browser")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -483,9 +486,20 @@ func runWeb(args []string) error {
 		return err
 	}
 	dest, _ := storage.DefaultDestDir()
-	fmt.Printf("Knit local web bridge listening on http://%s\n", *listen)
+	url := "http://" + *listen
+	fmt.Printf("Knit listening on %s\n", url)
 	fmt.Printf("Downloads are always saved to: %s\n", dest)
-	fmt.Println("Start the Next.js UI with: cd webui && bun run dev")
+	if bridge.HasEmbeddedUI() {
+		fmt.Println("Built-in Web UI is ready — opening in your browser (use --no-open to skip).")
+		if !*noOpen {
+			go func() {
+				time.Sleep(250 * time.Millisecond)
+				openBrowser(url)
+			}()
+		}
+	} else {
+		fmt.Println("UI not embedded in this build. Run `make build-single` or: cd webui && bun run dev")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -501,6 +515,19 @@ func runWeb(args []string) error {
 	case err := <-errCh:
 		return err
 	}
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	_ = cmd.Start()
 }
 
 func runREPL(ctx context.Context, getPeer func() (*session.PeerSession, bool), stop func()) {

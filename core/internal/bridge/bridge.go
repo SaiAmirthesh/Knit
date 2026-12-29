@@ -193,6 +193,8 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/role/accept", s.handleRoleAccept)
 	mux.HandleFunc("POST /api/role/deny", s.handleRoleDeny)
 
+	mux.Handle("/", newUIHandler())
+
 	s.httpServer = &http.Server{
 		Handler:           withLocalCORS(mux),
 		ReadHeaderTimeout: 10 * time.Second,
