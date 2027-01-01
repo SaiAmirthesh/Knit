@@ -348,16 +348,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			currentRoom = rObj
 			guestName := sanitizeName(msg.Name, "Guest")
 			_ = sendJSON(rObj.host.ws, map[string]any{
-				"type":      "peer_joined",
-				"peer_name": guestName,
-				"initiator": true,
-				"relay":     s.cfg.EnableRelay,
+				"type":        "peer_joined",
+				"peer_name":   guestName,
+				"initiator":   true,
+				"relay":       s.cfg.EnableRelay,
+				"ice_servers": s.cfg.ICEServers,
 			})
 			_ = sendJSON(ws, map[string]any{
-				"type":      "peer_joined",
-				"peer_name": hostName,
-				"initiator": false,
-				"relay":     s.cfg.EnableRelay,
+				"type":        "peer_joined",
+				"peer_name":   hostName,
+				"initiator":   false,
+				"relay":       s.cfg.EnableRelay,
+				"ice_servers": s.cfg.ICEServers,
 			})
 
 		case "signal":

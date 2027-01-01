@@ -172,6 +172,12 @@ func TestSignalingPairRelayAndLimits(t *testing.T) {
 	if gJoined["type"] != "peer_joined" || gJoined["initiator"] != false || gJoined["peer_name"] != "Laptop" {
 		t.Fatalf("unexpected guest peer_joined: %+v", gJoined)
 	}
+	if _, ok := hJoined["ice_servers"].([]any); !ok {
+		t.Fatalf("expected ice_servers in host peer_joined, got %+v", hJoined)
+	}
+	if _, ok := gJoined["ice_servers"].([]any); !ok {
+		t.Fatalf("expected ice_servers in guest peer_joined, got %+v", gJoined)
+	}
 
 	// 3rd device rejected with ROOM_FULL.
 	third := dialTestWS(t, ts.URL)
