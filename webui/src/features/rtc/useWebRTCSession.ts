@@ -10,13 +10,13 @@ import {
   generateKeyPair,
   type E2EKeyPair,
 } from "./crypto";
-import { buildQrImageUrl, fetchIceServers, getSignalEndpoints } from "./signal";
+import { buildQrImageUrl, DEFAULT_ICE_SERVERS, getSignalEndpoints } from "./signal";
 import type { CompletedFileView, Snapshot, TransportMode } from "./types";
 
 const CHUNK_SIZE = 64 * 1024; // 64 KiB — reliable across Safari, Chrome, iOS & Android SCTP
 const MAX_LOGS = 60;
 const MAX_MESSAGES = 150;
-const P2P_TIMEOUT_MS = 7000;
+const P2P_TIMEOUT_MS = 10000;
 
 const EMPTY_SNAPSHOT: Snapshot = {
   status: "disconnected",
@@ -143,7 +143,9 @@ export function useWebRTCSession() {
   const outXferRef = useRef<OutTransfer | null>(null);
   const inXferRef = useRef<InTransfer | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const pendingSignalsRef = useRef<Record<string, unknown>[]>([]);
   const pendingPeerPubRef = useRef<JsonWebKey | null>(null);
+  const iceRestartedRef = useRef<boolean>(false);
   const blobUrlsRef = useRef<string[]>([]);
   const handleCtrlRef = useRef<(pkt: CtrlPacket) => void>(() => {});
   const handleBinaryRef = useRef<(buf: ArrayBuffer) => void>(() => {});
@@ -173,7 +175,9 @@ export function useWebRTCSession() {
     }
     inXferRef.current = null;
     pendingIceRef.current = [];
+    pendingSignalsRef.current = [];
     pendingPeerPubRef.current = null;
+    iceRestartedRef.current = false;
     sharedKeyRef.current = null;
     keyPairRef.current = null;
     if (dcRef.current) {
@@ -190,6 +194,7 @@ export function useWebRTCSession() {
     if (pcRef.current) {
       try {
         pcRef.current.onicecandidate = null;
+        pcRef.current.oniceconnectionstatechange = null;
         pcRef.current.onconnectionstatechange = null;
         pcRef.current.ondatachannel = null;
         pcRef.current.close();
@@ -693,24 +698,60 @@ export function useWebRTCSession() {
     [appendLog, setTransport]
   );
 
-  const startWebRTC = useCallback(
-    async (initiator: boolean) => {
-      setTransport("connecting");
-      const { iceServers, relay } = await fetchIceServers();
-      relayAllowedRef.current = relay;
-
-      // Prepare E2E key pair for seamless encrypted relay fallback.
-      const kp = await generateKeyPair();
-      keyPairRef.current = kp;
-      if (pendingPeerPubRef.current) {
-        const peerPub = pendingPeerPubRef.current;
-        pendingPeerPubRef.current = null;
-        sharedKeyRef.current = await deriveSharedKey(kp.privateKey, peerPub, roomCodeRef.current);
+  const applyWebRTCSignal = useCallback(
+    async (pc: RTCPeerConnection, p: Record<string, unknown>) => {
+      try {
+        if (p.kind === "sdp" && p.description) {
+          const desc = p.description as RTCSessionDescriptionInit;
+          await pc.setRemoteDescription(desc);
+          for (const c of pendingIceRef.current) {
+            await pc.addIceCandidate(c).catch(() => {});
+          }
+          pendingIceRef.current = [];
+          if (desc.type === "offer") {
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            sendSignal({ kind: "sdp", description: answer });
+          }
+        } else if (p.kind === "ice" && p.candidate) {
+          const cand = p.candidate as RTCIceCandidateInit;
+          if (pc.remoteDescription) {
+            await pc.addIceCandidate(cand).catch(() => {});
+          } else {
+            pendingIceRef.current.push(cand);
+          }
+        }
+      } catch {
+        // Transient ICE/SDP errors handled by restartIce / relay fallback
       }
-      sendSignal({ kind: "e2e_pub", jwk: kp.publicKeyJwk });
+    },
+    [sendSignal]
+  );
 
+  const startWebRTC = useCallback(
+    (initiator: boolean, serverIceServers?: RTCIceServer[]) => {
+      setTransport("connecting");
+      iceRestartedRef.current = false;
+
+      const iceServers =
+        Array.isArray(serverIceServers) && serverIceServers.length > 0
+          ? serverIceServers
+          : DEFAULT_ICE_SERVERS;
+
+      // Create RTCPeerConnection synchronously so incoming SDP offers / ICE
+      // candidates are never dropped while awaiting async setup.
       const pc = new RTCPeerConnection({ iceServers });
       pcRef.current = pc;
+
+      const fallbackToRelay = (reason: string) => {
+        if (transportRef.current === "p2p") return;
+        if (relayAllowedRef.current && sharedKeyRef.current) {
+          setTransport("relay");
+          appendLog("info", reason);
+        } else {
+          setError("Could not connect across this network. Please try again.");
+        }
+      };
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
@@ -718,36 +759,79 @@ export function useWebRTCSession() {
         }
       };
 
+      const handleFailure = () => {
+        if (transportRef.current === "p2p") return;
+        if (initiator && !iceRestartedRef.current && pc.signalingState === "stable") {
+          iceRestartedRef.current = true;
+          appendLog("warn", "Retrying direct connection...");
+          pc.restartIce();
+          void pc
+            .createOffer({ iceRestart: true })
+            .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+            .then((offer) => sendSignal({ kind: "sdp", description: offer }))
+            .catch(() => fallbackToRelay("Connected via encrypted backup link."));
+          return;
+        }
+        fallbackToRelay("Using encrypted backup connection.");
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === "failed") {
+          handleFailure();
+        }
+      };
+
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed" && relayAllowedRef.current && sharedKeyRef.current) {
-          setTransport("relay");
-          appendLog("warn", "Using encrypted backup connection.");
+        if (pc.connectionState === "failed") {
+          handleFailure();
         }
       };
 
       if (initiator) {
         const dc = pc.createDataChannel("knit-data", { ordered: true });
         attachDataChannel(dc);
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendSignal({ kind: "sdp", description: offer });
+        void pc
+          .createOffer()
+          .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+          .then((offer) => sendSignal({ kind: "sdp", description: offer }))
+          .catch(() => fallbackToRelay("Using encrypted backup connection."));
       } else {
         pc.ondatachannel = (ev) => attachDataChannel(ev.channel);
       }
 
-      // Fall back smoothly to E2E-encrypted WebSocket relay if P2P hasn't opened within 7s.
-      p2pTimerRef.current = window.setTimeout(() => {
-        if (transportRef.current !== "p2p") {
-          if (relayAllowedRef.current && sharedKeyRef.current) {
-            setTransport("relay");
-            appendLog("info", "Connected via encrypted backup link.");
-          } else {
-            setError("Could not connect across this network. Please try again.");
+      // Replay any SDP/ICE signals that arrived before pc was created.
+      if (pendingSignalsRef.current.length > 0) {
+        const queued = pendingSignalsRef.current;
+        pendingSignalsRef.current = [];
+        void (async () => {
+          for (const sig of queued) {
+            await applyWebRTCSignal(pc, sig);
           }
-        }
+        })();
+      }
+
+      // Generate E2E key pair concurrently for seamless encrypted relay fallback.
+      void generateKeyPair()
+        .then(async (kp) => {
+          if (pcRef.current !== pc) return;
+          keyPairRef.current = kp;
+          if (pendingPeerPubRef.current) {
+            const peerPub = pendingPeerPubRef.current;
+            pendingPeerPubRef.current = null;
+            sharedKeyRef.current = await deriveSharedKey(kp.privateKey, peerPub, roomCodeRef.current);
+          }
+          sendSignal({ kind: "e2e_pub", jwk: kp.publicKeyJwk });
+        })
+        .catch(() => {
+          // ignore
+        });
+
+      // Fall back smoothly to E2E-encrypted WebSocket relay if P2P hasn't opened in time.
+      p2pTimerRef.current = window.setTimeout(() => {
+        fallbackToRelay("Connected via encrypted backup link.");
       }, P2P_TIMEOUT_MS);
     },
-    [appendLog, attachDataChannel, sendSignal, setTransport]
+    [appendLog, applyWebRTCSignal, attachDataChannel, sendSignal, setTransport]
   );
 
   const openSocket = useCallback(
@@ -802,6 +886,7 @@ export function useWebRTCSession() {
           peer_name?: string;
           initiator?: boolean;
           relay?: boolean;
+          ice_servers?: RTCIceServer[];
           payload?: Record<string, unknown>;
         };
         try {
@@ -851,7 +936,7 @@ export function useWebRTCSession() {
               messages: [],
             }));
             appendLog("info", `Paired with "${peerName}"`);
-            void startWebRTC(initiator);
+            startWebRTC(initiator, msg.ice_servers);
             break;
           }
 
@@ -875,27 +960,12 @@ export function useWebRTCSession() {
               break;
             }
             const pc = pcRef.current;
-            if (!pc) break;
-            if (p.kind === "sdp" && p.description) {
-              const desc = p.description as RTCSessionDescriptionInit;
-              await pc.setRemoteDescription(desc);
-              for (const c of pendingIceRef.current) {
-                await pc.addIceCandidate(c).catch(() => {});
-              }
-              pendingIceRef.current = [];
-              if (desc.type === "offer") {
-                const answer = await pc.createAnswer();
-                await pc.setLocalDescription(answer);
-                sendSignal({ kind: "sdp", description: answer });
-              }
-            } else if (p.kind === "ice" && p.candidate) {
-              const cand = p.candidate as RTCIceCandidateInit;
-              if (pc.remoteDescription) {
-                await pc.addIceCandidate(cand).catch(() => {});
-              } else {
-                pendingIceRef.current.push(cand);
-              }
+            if (!pc) {
+              // Buffer early SDP/ICE messages until RTCPeerConnection is created.
+              pendingSignalsRef.current.push(p);
+              break;
             }
+            void applyWebRTCSignal(pc, p);
             break;
           }
 
@@ -937,7 +1007,7 @@ export function useWebRTCSession() {
         }
       };
     },
-    [appendLog, cleanupPeer, disconnect, sendSignal, startWebRTC]
+    [appendLog, applyWebRTCSignal, cleanupPeer, disconnect, startWebRTC]
   );
 
   const createRoom = useCallback(
