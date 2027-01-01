@@ -1,5 +1,15 @@
 const DEFAULT_SIGNAL_HTTP = "http://127.0.0.1:8080";
 
+export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  {
+    urls: [
+      "stun:stun.l.google.com:19302",
+      "stun:stun1.l.google.com:19302",
+      "stun:stun.cloudflare.com:3478",
+    ],
+  },
+];
+
 export function getSignalEndpoints(): { httpBase: string; wsUrl: string } {
   const raw = (process.env.NEXT_PUBLIC_SIGNAL_URL || DEFAULT_SIGNAL_HTTP).trim().replace(/\/$/, "");
   let httpBase = raw;
